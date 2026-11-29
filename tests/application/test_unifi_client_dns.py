@@ -66,7 +66,9 @@ class ClientDNSReviewTests(unittest.TestCase):
 
     def test_unobserved_and_conflicting_clients(self):
         self.clients = []
-        self.assertEqual(self.run_review()["rows"][0]["decision"], "client_not_observed")
+        self.assertEqual(
+            self.run_review()["rows"][0]["decision"], "client_not_observed"
+        )
         self.clients = [{"ipAddress": IP, "macAddress": "02:00:00:00:00:02"}]
         self.assertEqual(
             self.run_review()["rows"][0]["decision"], "client_identity_conflict"
@@ -95,7 +97,9 @@ class ClientDNSReviewTests(unittest.TestCase):
     def test_cli_dispatch(self):
         with patch.object(cli.subprocess, "run") as process:
             process.return_value.returncode = 0
-            self.assertEqual(cli.main(["unifi", "client-dns-review", NAME, "--json"]), 0)
+            self.assertEqual(
+                cli.main(["unifi", "client-dns-review", NAME, "--json"]), 0
+            )
             process.assert_called_once_with(
                 [
                     cli.sys.executable,
