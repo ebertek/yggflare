@@ -53,13 +53,17 @@ SETTINGS = (
 )
 
 
+class PilotError(ValueError):
+    """Fixed diagnostic safe for operator output."""
+
+
 def settings_digest(row):
     return fingerprint({field: row[field] for field in SETTINGS if field in row})
 
 
 def pilot_inputs(live, entries, clients, configurations, selected):
     if not selected or hostname(selected) != selected:
-        raise ValueError("Select one exact hostname")
+        raise PilotError("Select one exact hostname")
     result = review(
         live.comparison,
         entries,
@@ -77,7 +81,7 @@ def pilot_inputs(live, entries, clients, configurations, selected):
         or result["reverse"] != "matched"
         or not result["connected_identity"]
     ):
-        raise ValueError(
+        raise PilotError(
             "Pilot requires a connected, configured client without a policy"
         )
     entry = next(item for item in entries if item["hostname"] == selected)
@@ -85,18 +89,18 @@ def pilot_inputs(live, entries, clients, configurations, selected):
         row for row in configurations if mac(row.get("mac")) == declared_mac(entry)
     ]
     if len(matches) != 1:
-        raise ValueError("Pilot client configuration is not unique")
+        raise PilotError("Pilot client configuration is not unique")
     row = matches[0]
     identifier = row_id(row.get("_id"))
     if sum(other.get("_id") == identifier for other in configurations) != 1:
-        raise ValueError("Pilot client identifier is not unique")
+        raise PilotError("Pilot client identifier is not unique")
     if (
         row.get("local_dns_record") != selected
         or row.get("local_dns_record_enabled") is not True
         or row.get("use_fixedip") is not True
         or row.get("fixed_ip") != result["address"]
     ):
-        raise ValueError("Pilot requires exact unchanged DNS and reservation settings")
+        raise PilotError("Pilot requires exact unchanged DNS and reservation settings")
     report = {
         "mode": "same_value_client_dns_pilot",
         "hostname": selected,
@@ -121,7 +125,7 @@ def pilot_inputs(live, entries, clients, configurations, selected):
     )
     encoded = json.dumps(report)
     if any(secret in encoded for secret in (live.key, live.token) if len(secret) >= 8):
-        raise ValueError("Pilot report contains a credential echo")
+        raise PilotError("Pilot report contains a credential echo")
     return report, identifier
 
 
@@ -150,7 +154,13 @@ def put_same_value(live, report, identifier):
                 "X-API-Key": live.key,
             },
         )
-        rows = client_configuration_rows(response_json(conn.getresponse(), 200))
+        response = conn.getresponse()
+        if response.status != 200:
+            status = response.status
+            if type(status) is int and 100 <= status <= 599:
+                raise PilotError(f"UniFi client PUT returned HTTP {status}")
+            raise PilotError("UniFi client PUT returned an invalid HTTP status")
+        rows = client_configuration_rows(response_json(response, 200))
     finally:
         conn.close()
     if (
@@ -161,19 +171,28 @@ def put_same_value(live, report, identifier):
         or rows[0].get("use_fixedip") is not True
         or rows[0].get("fixed_ip") != report["address"]
     ):
-        raise ValueError("Pilot acknowledgement did not match the requested settings")
+        raise PilotError("Pilot acknowledgement did not match the requested settings")
 
 
-def run(data, selected, approval=None):
+def ignore_stage(_stage):
+    """Default callback for library callers."""
+
+
+def run(data, selected, approval=None, *, on_stage=None):
+    if on_stage is None:
+        on_stage = ignore_stage
+    on_stage("preflight")
     if approval is None:
         return load_pilot(selected)[1]
     if not DIGEST.fullmatch(approval):
-        raise ValueError("Pilot requires a SHA-256 fingerprint")
+        raise PilotError("Pilot requires a SHA-256 fingerprint")
     if getenv("YGGFLARE_UNIFI_API_KEY_FILE") != UNIFI_KEY_FILE:
-        raise ValueError("Pilot requires the mounted UniFi API key secret")
+        raise PilotError("Pilot requires the mounted UniFi API key secret")
     path = data / STATE
+    on_stage("writer_lock")
     with (data / "unifi-apply.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        on_stage("previous_pilot_journal")
         try:
             path.lstat()
         except FileNotFoundError:
@@ -181,28 +200,38 @@ def run(data, selected, approval=None):
         else:
             previous = read(path)
             if previous.get("status") != "verified":
-                raise ValueError("Previous pilot outcome requires manual review")
+                raise PilotError("Previous pilot outcome requires manual review")
+        on_stage("live_revalidation")
         live, report, identifier = load_pilot(selected)
+        on_stage("policy_ownership")
         ledger = load_ledger(data / "unifi-ownership.json", live.target)
         if ledger["pending"] is not None:
-            raise ValueError("Pending policy operation blocks the pilot")
+            raise PilotError("Pending policy operation blocks the pilot")
         if any(
             entry["operation"]["domain"] == selected
             or entry["operation"]["ipv4Address"] == report["address"]
             for entry in ledger["owned"]
         ):
-            raise ValueError("Owned policy identity blocks the pilot")
+            raise PilotError("Owned policy identity blocks the pilot")
+        on_stage("approval_fingerprint")
         if not hmac.compare_digest(report["fingerprint"], approval):
-            raise ValueError("Pilot inputs changed; review a fresh fingerprint")
+            raise PilotError("Pilot inputs changed; review a fresh fingerprint")
         state = {
             "version": 1,
             "target": live.target,
             "hostname": selected,
             "fingerprint": approval,
             "status": "pending",
+            "stage": "intent",
         }
+        on_stage("journal_intent")
         write(path, state, durable=True)
+        on_stage("put_request_or_acknowledgement")
         put_same_value(live, report, identifier)
+        on_stage("journal_acknowledgement")
+        state["stage"] = "acknowledged"
+        write(path, state, durable=True)
+        on_stage("post_write_verification")
         refreshed, checked, current_id = load_pilot(selected)
         if (
             refreshed.target != live.target
@@ -210,10 +239,12 @@ def run(data, selected, approval=None):
             or checked["settings_digest"] != report["settings_digest"]
             or checked["address"] != report["address"]
         ):
-            raise ValueError(
+            raise PilotError(
                 "Pilot settings changed unexpectedly; manual review required"
             )
+        on_stage("journal_verified")
         state["status"] = "verified"
+        state["stage"] = "verified"
         write(path, state, durable=True)
         return "Client DNS same-value PUT acknowledged and verified"
 
@@ -224,15 +255,26 @@ def main():
     parser.add_argument("fingerprint", nargs="?")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
+    stage = "preflight"
+
+    def record_stage(value):
+        nonlocal stage
+        stage = value
+
     signal.alarm(180)
     try:
-        result = run(Path("/data"), args.hostname, args.fingerprint)
+        result = run(
+            Path("/data"), args.hostname, args.fingerprint, on_stage=record_stage
+        )
         print(
             json.dumps(result, indent=2, sort_keys=True)
             if isinstance(result, dict)
             else result
         )
         return 0
+    except PilotError as error:
+        print(f"Client DNS pilot stopped at {stage}: {error}.", file=sys.stderr)
+        return 2
     except (
         OSError,
         ValueError,
@@ -244,7 +286,8 @@ def main():
         CloudflareError,
     ):
         print(
-            "Client DNS pilot unavailable or unverified; inspect the configuration and pilot journal before retrying.",
+            f"Client DNS pilot stopped at {stage}; inspect the configuration "
+            "and pilot journal before retrying.",
             file=sys.stderr,
         )
         return 2

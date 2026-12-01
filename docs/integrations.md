@@ -161,6 +161,11 @@ and submits only the two existing DNS values. It requires a matching
 acknowledgement and fresh configuration and DNS evidence. A failed or
 ambiguous attempt remains pending and blocks another client pilot; do
 not replay it or remove the journal without reviewing the client state.
+The CLI reports the failing stage and, for rejected PUT requests, the
+numeric HTTP status only. The journal's optional stage is `intent`,
+`acknowledged` or `verified`; older pending journals lack this detail.
+Intent alone cannot establish that the HTTP request was sent. No
+response body, credential, or raw client record is logged.
 
 This is a compatibility test, not a migration or ownership claim.
 No changes are intended, but minimal PUT behavior is not established
