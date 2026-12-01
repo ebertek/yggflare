@@ -226,12 +226,12 @@ def validated_entry(entry, index):
     return hostname, value, additional
 
 
-def load_inventory_details(path, required=False):
-    """Return primary A targets and explicitly allowed companion addresses."""
+def _load_inventory(path, required=False):
+    """Validate the complete inventory before returning any projection."""
     if not path.is_file():
         if required:
             raise ValueError(f"Required static DNS inventory is absent: {path}")
-        return None, {}
+        return None, {}, []
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or set(data) != {"version", "hosts"}:
         raise ValueError("Static DNS inventory requires version and hosts")
@@ -260,7 +260,19 @@ def load_inventory_details(path, required=False):
             companions[hostname] = additional
     if len(alias_names) != alias_count or alias_names.intersection(wanted):
         raise ValueError("Static DNS aliases conflict with inventory hostnames")
+    return wanted, companions, entries
+
+
+def load_inventory_details(path, required=False):
+    """Return primary A targets and explicitly allowed companion addresses."""
+    wanted, companions, _ = _load_inventory(path, required)
     return wanted, companions
+
+
+def load_inventory_entries(path):
+    """Return validated private declarations for local identity comparisons only."""
+    _, _, entries = _load_inventory(path, required=True)
+    return entries
 
 
 def load_inventory_alias_owners(path):

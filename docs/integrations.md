@@ -103,6 +103,29 @@ and out-of-LAN addresses remain excluded. Already matching A/PTR pairs
 need no create. The fingerprint binds live inputs and DNS replies.
 This command never writes or claims ownership.
 
+## Review client-associated DNS
+
+```sh
+docker exec yggflare yggflare unifi client-dns-review --json
+docker exec yggflare yggflare unifi client-dns-review host.internal.example.net --json
+```
+
+This read-only migration assessment compares the private static inventory,
+Cloudflare A records, UniFi policies, and connected client IP/MAC identities.
+For unique, exact matches it queries the gateway directly for A and PTR.
+Retired entries, shared identities, aliases, conflicts, and unobserved
+clients are excluded. The report does not disclose MAC addresses.
+
+The Integration API lists connected clients, not authoritative DHCP
+reservations or the client Local DNS Record setting. Both remain unknown
+even when A/PTR match; matching replies cannot establish their source.
+Review the reservation and client DNS setting in UniFi before any pilot.
+No policies, reservations, ownership entries or settings are changed.
+Existing automatic policy reconciliation is unaffected. No new credentials
+or environment variables are required.
+
+See [UniFi DNS records and local hostnames](https://help.ui.com/hc/en-us/articles/15179064940439-UniFi-DNS-Records-and-Local-Hostnames).
+
 ## Guarded UniFi DNS pilot
 
 Keep automatic creation disabled for the first pilot. The mounted

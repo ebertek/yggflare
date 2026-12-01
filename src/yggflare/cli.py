@@ -45,6 +45,7 @@ def main(argv=None):
             "plan",
             "reconcile-plan",
             "canonical-review",
+            "client-dns-review",
             "ipv6-review",
             "repair-plan",
             "repair-apply",
@@ -266,6 +267,15 @@ def main(argv=None):
             [sys.executable, "/app/unifi_ipv6_review.py"],
             check=False,
         ).returncode
+    if args.component == "unifi" and args.operation == "client-dns-review":
+        if args.approval or args.max_operations or args.details:
+            parser.error("unifi client-dns-review accepts a hostname and --json")
+        command = [sys.executable, "/app/unifi_client_dns.py"]
+        if args.json:
+            command.append("--json")
+        if args.argument:
+            command.extend(("--", args.argument))
+        return subprocess.run(command, check=False).returncode
     if args.component == "unifi" and args.operation == "canonical-review":
         if args.argument or args.approval or args.max_operations or args.details:
             parser.error("unifi canonical-review accepts only --json")
