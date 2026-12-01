@@ -7,7 +7,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from unifi_client_dns_pilot import STATE, put_same_value, run, settings_digest
+from unifi_client_dns_pilot import (
+    STATE,
+    PilotError,
+    put_same_value,
+    run,
+    settings_digest,
+)
 
 NAME = "device.example.net"
 ADDRESS = "192.168.10.8"
@@ -53,6 +59,7 @@ class ClientDNSPilotTests(unittest.TestCase):
                 return_value={"meta": {"rc": "ok"}, "data": [acknowledgement]},
             ),
         ):
+            connection.return_value.getresponse.return_value.status = 200
             put_same_value(self.live, self.report, IDENTIFIER)
         request = connection.return_value.request
         self.assertEqual(request.call_args.args[0], "PUT")
@@ -60,6 +67,21 @@ class ClientDNSPilotTests(unittest.TestCase):
         self.assertEqual(
             json.loads(request.call_args.kwargs["body"]), self.report["payload"]
         )
+        connection.return_value.close.assert_called_once()
+
+    def test_http_status_is_reported_without_response_body(self):
+        with (
+            patch(
+                "unifi_client_dns_pilot.client_configuration_path",
+                return_value="/proxy/network/api/s/default/rest/user",
+            ),
+            patch("unifi_client_dns_pilot.connection") as connection,
+            self.assertRaisesRegex(PilotError, "HTTP 403"),
+        ):
+            response = connection.return_value.getresponse.return_value
+            response.status = 403
+            put_same_value(self.live, self.report, IDENTIFIER)
+        response.read.assert_not_called()
         connection.return_value.close.assert_called_once()
 
     def test_journal_before_put_and_verify(self):
@@ -84,10 +106,13 @@ class ClientDNSPilotTests(unittest.TestCase):
                 )
 
             put.side_effect = inspect_pending
-            run(data, NAME, APPROVAL)
-            self.assertEqual(
-                json.loads((data / STATE).read_text())["status"], "verified"
-            )
+            stages = []
+            run(data, NAME, APPROVAL, on_stage=stages.append)
+            state = json.loads((data / STATE).read_text())
+            self.assertEqual(state["status"], "verified")
+            self.assertEqual(state["stage"], "verified")
+            self.assertIn("put_request_or_acknowledgement", stages)
+            self.assertIn("post_write_verification", stages)
             put.assert_called_once()
 
     def test_uncertain_write_not_replayed(self):
@@ -108,6 +133,33 @@ class ClientDNSPilotTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 run(data, NAME, APPROVAL)
             with self.assertRaises(ValueError):
+                run(data, NAME, APPROVAL)
+            put.assert_called_once()
+
+    def test_acknowledged_but_unverified_is_not_replayed(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch(
+                "unifi_client_dns_pilot.getenv",
+                return_value="/run/secrets/unifi_api_key",
+            ),
+            patch(
+                "unifi_client_dns_pilot.load_pilot",
+                side_effect=[self.inputs, OSError("private diagnostic")],
+            ),
+            patch(
+                "unifi_client_dns_pilot.load_ledger",
+                return_value={"pending": None, "owned": []},
+            ),
+            patch("unifi_client_dns_pilot.put_same_value") as put,
+        ):
+            data = Path(folder)
+            with self.assertRaises(OSError):
+                run(data, NAME, APPROVAL)
+            state = json.loads((data / STATE).read_text())
+            self.assertEqual(state["status"], "pending")
+            self.assertEqual(state["stage"], "acknowledged")
+            with self.assertRaises(PilotError):
                 run(data, NAME, APPROVAL)
             put.assert_called_once()
 
