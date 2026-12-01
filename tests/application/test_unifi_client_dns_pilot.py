@@ -7,7 +7,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from unifi_client_dns_pilot import STATE, PilotError, put_same_value, run, settings_digest
+from unifi_client_dns_pilot import (
+    STATE,
+    PilotError,
+    put_same_value,
+    run,
+    settings_digest,
+)
 
 NAME = "device.example.net"
 ADDRESS = "192.168.10.8"
