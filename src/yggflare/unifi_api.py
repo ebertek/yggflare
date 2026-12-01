@@ -187,6 +187,35 @@ def select_site(config, key, fetch=get_page):
     return row_id(chosen[0]["id"])
 
 
+def get_client_configurations(config, key, site):
+    """Read legacy client settings for the already selected Integration API site."""
+    sites = all_rows(config, key, "sites", "")
+    chosen = [row for row in sites if row_id(row["id"]) == row_id(site)]
+    if len(chosen) != 1 or (config[2] and config[2] != row_id(site)):
+        raise ValueError("Invalid UniFi client configuration site")
+    reference = chosen[0].get("internalReference")
+    if (
+        not isinstance(reference, str)
+        or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", reference)
+        or sum(row.get("internalReference") == reference for row in sites) != 1
+    ):
+        raise ValueError("Invalid UniFi legacy site reference")
+    payload = _get_json(config, key, f"/proxy/network/api/s/{reference}/rest/user")
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid UniFi client configuration response")
+    meta = payload.get("meta")
+    rows = payload.get("data")
+    if (
+        not isinstance(meta, dict)
+        or meta.get("rc") != "ok"
+        or not isinstance(rows, list)
+        or len(rows) > MAX_ROWS
+        or any(not isinstance(row, dict) for row in rows)
+    ):
+        raise ValueError("Invalid UniFi client configuration collection")
+    return rows
+
+
 def hostname(value):
     if not isinstance(value, str):
         return None

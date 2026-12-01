@@ -111,18 +111,24 @@ docker exec yggflare yggflare unifi client-dns-review host.internal.example.net 
 ```
 
 This read-only migration assessment compares the private static inventory,
-Cloudflare A records, UniFi policies, and connected client IP/MAC identities.
-For unique, exact matches it queries the gateway directly for A and PTR.
-Retired entries, shared identities, aliases, conflicts, and unobserved
-clients are excluded. The report does not disclose MAC addresses.
+Cloudflare A records, UniFi policies, connected client IP/MAC identities,
+and configured clients from the legacy site-scoped client GET endpoint.
+The existing API key and verified TLS connection are reused; the site
+reference is obtained from the selected Integration API site.
+For unique, exact reservation matches it queries the gateway for A and PTR.
+Offline configured clients can be reviewed. Retired entries, shared
+identities, aliases, conflicting reservations and client DNS names remain
+excluded. The report does not disclose MAC addresses or raw client records.
 
-The Integration API lists connected clients, not authoritative DHCP
-reservations or the client Local DNS Record setting. Both remain unknown
-even when A/PTR match; matching replies cannot establish their source.
-Review the reservation and client DNS setting in UniFi before any pilot.
-No policies, reservations, ownership entries or settings are changed.
-Existing automatic policy reconciliation is unaffected. No new credentials
-or environment variables are required.
+The report distinguishes configured reservations and Local DNS settings
+from DNS replies. Matching A/PTR does not establish their source.
+A disabled Local DNS setting with a matching reservation is a candidate,
+not write authorization; existing policies must remain intact pending a
+guarded migration. API failure or invalid configuration fails the review
+rather than treating missing data as absence. No policies, reservations,
+ownership entries or settings are changed. Existing automatic policy
+reconciliation is unaffected. No new credentials or variables are required
+on gateways that accept the existing API key for the legacy GET.
 
 See [UniFi DNS records and local hostnames](https://help.ui.com/hc/en-us/articles/15179064940439-UniFi-DNS-Records-and-Local-Hostnames).
 

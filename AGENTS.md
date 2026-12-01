@@ -84,6 +84,11 @@ production acceptance are distinct. Never move a published version tag.
 - Collector and DNS preview use bounded GET and direct scoped DNS only.
   Require a fixed numeric origin, verified TLS, selected site and private
   fixed-path credentials. No insecure TLS or arbitrary requests.
+  Client DNS review may read the fixed legacy site client collection via
+  the same API key and verified origin; resolve the unique site reference
+  from the selected Integration API site. Validate and project only
+  reservation and DNS settings; do not export raw client records.
+  No legacy client writes are authorized by the review.
 - The guarded writer creates or manually repairs approved IPv4 A policies using the
   mounted UniFi secret. Revalidate exact fingerprints, declarations,
   Cloudflare, gateway replies and policy list before writing.
