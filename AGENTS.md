@@ -89,6 +89,13 @@ production acceptance are distinct. Never move a published version tag.
   from the selected Integration API site. Validate and project only
   reservation and DNS settings; do not export raw client records.
   No legacy client writes are authorized by the review.
+  A separate manually fingerprint-approved same-value client DNS pilot
+  may test API-key PUT support on a configured, connected, uniquely
+  declared client with exact A/PTR and no policy or policy ownership.
+  Use the mounted secret, shared writer lock, durable pilot intent,
+  two unchanged DNS fields only, and fresh configuration verification.
+  Never replay an unverified pilot or enable new client DNS through it.
+  The pilot does not establish policy ownership or authorize migration.
 - The guarded writer creates or manually repairs approved IPv4 A policies using the
   mounted UniFi secret. Revalidate exact fingerprints, declarations,
   Cloudflare, gateway replies and policy list before writing.
