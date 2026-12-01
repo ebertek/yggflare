@@ -158,8 +158,7 @@ def acknowledgement_kind(rows, report, identifier):
     conflicts = [
         field
         for field, value in expected.items()
-        if field in row
-        and (type(row[field]) is not type(value) or row[field] != value)
+        if field in row and (type(row[field]) is not type(value) or row[field] != value)
     ]
     if conflicts:
         raise PilotError(

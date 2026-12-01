@@ -61,9 +61,7 @@ class ClientDNSPilotTests(unittest.TestCase):
             ),
         ):
             connection.return_value.getresponse.return_value.status = 200
-            self.assertEqual(
-                put_same_value(self.live, self.report, IDENTIFIER), "full"
-            )
+            self.assertEqual(put_same_value(self.live, self.report, IDENTIFIER), "full")
         request = connection.return_value.request
         self.assertEqual(request.call_args.args[0], "PUT")
         self.assertTrue(request.call_args.args[1].endswith("/" + IDENTIFIER))
