@@ -122,6 +122,10 @@ excluded. The report does not disclose MAC addresses or raw client records.
 
 The report distinguishes configured reservations and Local DNS settings
 from DNS replies. Matching A/PTR does not establish their source.
+Rows excluded from DNS eligibility still show reservation and client DNS
+configuration evidence when their declared identity is unique. Alias and
+companion counts and `excluded_configuration_counts` help assess those
+exclusions without relaxing the migration safeguards.
 A disabled Local DNS setting with a matching reservation is a candidate,
 not write authorization; existing policies must remain intact pending a
 guarded migration. API failure or invalid configuration fails the review

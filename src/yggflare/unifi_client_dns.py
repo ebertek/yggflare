@@ -109,7 +109,20 @@ def review(
         choice = choices.get(address, {})
         policy = desired.get("local_policy_status")
         reservation, client_dns = "unknown", "unknown"
+        configuration_decision = None
         reason = None
+        # Configuration evidence is useful even when DNS eligibility is blocked.
+        # It never overrides declaration, alias or gateway safety checks.
+        if (
+            indexed is not None
+            and not entry.get("retired")
+            and identity
+            and declared_ips[address] == 1
+            and declared_macs[identity] == 1
+        ):
+            reservation, client_dns, configuration_decision = configuration_status(
+                indexed, identity, address, name
+            )
         if entry.get("retired"):
             decision = "retired"
         elif not identity:
@@ -140,9 +153,7 @@ def review(
         elif client_ips[address] > 1 or client_macs[identity] > 1:
             decision = "ambiguous_client"
         elif indexed is not None:
-            reservation, client_dns, decision = configuration_status(
-                indexed, identity, address, name
-            )
+            decision = configuration_decision
             if (client_ips[address] or client_macs[identity]) and (
                 address,
                 identity,
@@ -167,6 +178,9 @@ def review(
                 "policy_status": policy,
                 "reservation": reservation,
                 "client_dns": client_dns,
+                "configuration_decision": configuration_decision,
+                "declared_alias_count": len(entry.get("aliases", [])),
+                "declared_companion_count": len(entry.get("additional_ipv4", [])),
                 "reason": reason,
                 "connected_identity": (
                     (address, identity) in pairs if identity else False
@@ -200,6 +214,15 @@ def review(
         "source_zone": comparison["source_zone"],
         "configured_lan": comparison["configured_lan"],
         "counts": dict(sorted(Counter(row["decision"] for row in rows).items())),
+        "excluded_configuration_counts": dict(
+            sorted(
+                Counter(
+                    row["configuration_decision"] or "not_assessed"
+                    for row in rows
+                    if row["decision"] == "dns_or_alias_review"
+                ).items()
+            )
+        ),
         "client_configuration_counts": (
             {
                 "records": len(indexed),
@@ -251,6 +274,7 @@ def main():
                     f"{row['hostname']} {row['address']}: {row['decision']}; "
                     f"policy={row['policy_status'] or '-'}; "
                     f"reservation={row['reservation']}; client_dns={row['client_dns']}; "
+                    f"reason={row['reason'] or '-'}; "
                     f"A={row['forward']}; PTR={row['reverse']}"
                 )
             print(report["caveat"])
