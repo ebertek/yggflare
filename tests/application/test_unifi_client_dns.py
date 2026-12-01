@@ -176,9 +176,9 @@ class ClientDNSReviewTests(unittest.TestCase):
 
     def test_conflicting_alias_reservation_is_not_a_candidate(self):
         self.entries[0]["additional_ipv4"] = ["192.168.11.8"]
-        row = self.configured_review(
-            [self.configured(fixed_ip="192.168.10.9")]
-        )["rows"][0]
+        row = self.configured_review([self.configured(fixed_ip="192.168.10.9")])[
+            "rows"
+        ][0]
         self.assertEqual(row["decision"], "dns_or_alias_review")
         self.assertEqual(row["configuration_decision"], "reservation_mismatch")
         self.assertEqual(row["declared_companion_count"], 1)
