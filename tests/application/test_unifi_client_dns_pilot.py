@@ -12,8 +12,8 @@ from unifi_client_dns_pilot import (
     STATE,
     PilotError,
     acknowledgement_kind,
-    put_same_value,
     enable_preview,
+    put_same_value,
     run,
     run_enable,
     settings_digest,
@@ -244,9 +244,7 @@ class ClientDNSPilotTests(unittest.TestCase):
                 "unifi_client_dns_pilot.load_pilot",
                 return_value=(self.live, after, IDENTIFIER),
             ),
-            patch(
-                "unifi_client_dns_pilot.put_same_value", return_value="empty"
-            ) as put,
+            patch("unifi_client_dns_pilot.put_same_value", return_value="empty") as put,
         ):
             data = Path(folder)
             run_enable(data, NAME, APPROVAL)
@@ -272,9 +270,7 @@ class ClientDNSPilotTests(unittest.TestCase):
                 return_value=(self.live, report, IDENTIFIER),
             ),
             patch("unifi_client_dns_pilot.load_pilot", return_value=self.inputs),
-            patch(
-                "unifi_client_dns_pilot.put_same_value", return_value="empty"
-            ),
+            patch("unifi_client_dns_pilot.put_same_value", return_value="empty"),
         ):
             data = Path(folder)
             with self.assertRaises(PilotError):

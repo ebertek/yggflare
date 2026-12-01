@@ -301,9 +301,7 @@ def enable_preview(data, selected):
         or compatibility.get("acknowledgement") not in {"full", "partial", "empty"}
         or not DIGEST.fullmatch(str(compatibility.get("fingerprint", "")))
     ):
-        raise PilotError(
-            "Verified compatibility pilot for the same client is required"
-        )
+        raise PilotError("Verified compatibility pilot for the same client is required")
     if (data / ENABLE_STATE).exists():
         raise PilotError("Enablement pilot already attempted; inspect its journal")
     ledger = load_ledger(data / "unifi-ownership.json", live.target)
@@ -361,9 +359,7 @@ def run_enable(data, selected, approval=None, *, on_stage=ignore_stage):
             or checked["settings_digest"] != report["expected_settings_digest"]
             or checked["address"] != report["address"]
         ):
-            raise PilotError(
-                "Enablement did not preserve the expected client settings"
-            )
+            raise PilotError("Enablement did not preserve the expected client settings")
         state["status"] = "verified"
         state["stage"] = "verified"
         on_stage("journal_verified")
