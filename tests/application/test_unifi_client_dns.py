@@ -158,6 +158,32 @@ class ClientDNSReviewTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.configured_review([self.configured(use_fixedip="true")])
 
+    def test_alias_exclusion_retains_configuration_evidence(self):
+        self.entries[0]["aliases"] = ["alias.example.net"]
+        report = self.configured_review([self.configured()])
+        row = report["rows"][0]
+        self.assertEqual(row["decision"], "dns_or_alias_review")
+        self.assertEqual(row["configuration_decision"], "client_dns_candidate")
+        self.assertEqual(row["reservation"], "matched")
+        self.assertEqual(row["client_dns"], "disabled")
+        self.assertEqual(row["declared_alias_count"], 1)
+        self.assertEqual(row["declared_companion_count"], 0)
+        self.assertEqual(row["forward"], "not_checked")
+        self.assertEqual(
+            report["excluded_configuration_counts"], {"client_dns_candidate": 1}
+        )
+        self.assertNotIn("operations", report)
+
+    def test_conflicting_alias_reservation_is_not_a_candidate(self):
+        self.entries[0]["additional_ipv4"] = ["192.168.11.8"]
+        row = self.configured_review(
+            [self.configured(fixed_ip="192.168.10.9")]
+        )["rows"][0]
+        self.assertEqual(row["decision"], "dns_or_alias_review")
+        self.assertEqual(row["configuration_decision"], "reservation_mismatch")
+        self.assertEqual(row["declared_companion_count"], 1)
+        self.assertEqual(row["forward"], "not_checked")
+
     def test_cli_dispatch(self):
         with patch.object(cli.subprocess, "run") as process:
             process.return_value.returncode = 0
