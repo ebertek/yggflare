@@ -138,6 +138,36 @@ def load_pilot(selected):
     return live, report, identifier
 
 
+def acknowledgement_kind(rows, report, identifier):
+    """Distinguish sparse success envelopes from contradictory client data."""
+    if not rows:
+        return "empty"
+    if len(rows) != 1:
+        raise PilotError("Pilot acknowledgement contains multiple client rows")
+    row = rows[0]
+    expected = {
+        "_id": identifier,
+        "local_dns_record": report["hostname"],
+        "local_dns_record_enabled": True,
+        "use_fixedip": True,
+        "fixed_ip": report["address"],
+    }
+    # Some API versions may return an alternative identity field.
+    if "id" in row and row["id"] != identifier:
+        raise PilotError("Pilot acknowledgement conflicts in field: id")
+    conflicts = [
+        field
+        for field, value in expected.items()
+        if field in row
+        and (type(row[field]) is not type(value) or row[field] != value)
+    ]
+    if conflicts:
+        raise PilotError(
+            "Pilot acknowledgement conflicts in fields: " + ", ".join(conflicts)
+        )
+    return "full" if expected.keys() <= row.keys() else "partial"
+
+
 def put_same_value(live, report, identifier):
     """Send only the already verified DNS fields, once, to the exact client."""
     path = client_configuration_path(live.config, live.key, live.site)
@@ -163,15 +193,7 @@ def put_same_value(live, report, identifier):
         rows = client_configuration_rows(response_json(response, 200))
     finally:
         conn.close()
-    if (
-        len(rows) != 1
-        or rows[0].get("_id") != identifier
-        or rows[0].get("local_dns_record") != report["hostname"]
-        or rows[0].get("local_dns_record_enabled") is not True
-        or rows[0].get("use_fixedip") is not True
-        or rows[0].get("fixed_ip") != report["address"]
-    ):
-        raise PilotError("Pilot acknowledgement did not match the requested settings")
+    return acknowledgement_kind(rows, report, identifier)
 
 
 def ignore_stage(_stage):
@@ -227,8 +249,9 @@ def run(data, selected, approval=None, *, on_stage=None):
         on_stage("journal_intent")
         write(path, state, durable=True)
         on_stage("put_request_or_acknowledgement")
-        put_same_value(live, report, identifier)
+        acknowledgement = put_same_value(live, report, identifier)
         on_stage("journal_acknowledgement")
+        state["acknowledgement"] = acknowledgement
         state["stage"] = "acknowledged"
         write(path, state, durable=True)
         on_stage("post_write_verification")
@@ -246,7 +269,10 @@ def run(data, selected, approval=None, *, on_stage=None):
         state["status"] = "verified"
         state["stage"] = "verified"
         write(path, state, durable=True)
-        return "Client DNS same-value PUT acknowledged and verified"
+        return (
+            f"Client DNS same-value PUT accepted ({acknowledgement} acknowledgement); "
+            "existing settings and A/PTR verified"
+        )
 
 
 def main():

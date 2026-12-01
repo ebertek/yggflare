@@ -10,6 +10,7 @@ from unittest.mock import patch
 from unifi_client_dns_pilot import (
     STATE,
     PilotError,
+    acknowledgement_kind,
     put_same_value,
     run,
     settings_digest,
@@ -60,7 +61,9 @@ class ClientDNSPilotTests(unittest.TestCase):
             ),
         ):
             connection.return_value.getresponse.return_value.status = 200
-            put_same_value(self.live, self.report, IDENTIFIER)
+            self.assertEqual(
+                put_same_value(self.live, self.report, IDENTIFIER), "full"
+            )
         request = connection.return_value.request
         self.assertEqual(request.call_args.args[0], "PUT")
         self.assertTrue(request.call_args.args[1].endswith("/" + IDENTIFIER))
@@ -68,6 +71,31 @@ class ClientDNSPilotTests(unittest.TestCase):
             json.loads(request.call_args.kwargs["body"]), self.report["payload"]
         )
         connection.return_value.close.assert_called_once()
+
+    def test_sparse_success_acknowledgements(self):
+        for rows, expected in (
+            ([], "empty"),
+            ([{}], "partial"),
+            ([{"_id": IDENTIFIER}], "partial"),
+            ([{"local_dns_record": NAME}], "partial"),
+        ):
+            with self.subTest(rows=rows):
+                self.assertEqual(
+                    acknowledgement_kind(rows, self.report, IDENTIFIER), expected
+                )
+
+    def test_acknowledgement_conflicts_fail_closed(self):
+        for rows in (
+            [{"_id": "other"}],
+            [{"id": "other"}],
+            [{"local_dns_record": "other.test"}],
+            [{"local_dns_record_enabled": False}],
+            [{"use_fixedip": 1}],
+            [{"fixed_ip": "192.168.10.9"}],
+            [{}, {}],
+        ):
+            with self.subTest(rows=rows), self.assertRaises(PilotError):
+                acknowledgement_kind(rows, self.report, IDENTIFIER)
 
     def test_http_status_is_reported_without_response_body(self):
         with (
@@ -104,6 +132,7 @@ class ClientDNSPilotTests(unittest.TestCase):
                 self.assertEqual(
                     json.loads((data / STATE).read_text())["status"], "pending"
                 )
+                return "empty"
 
             put.side_effect = inspect_pending
             stages = []
@@ -111,6 +140,7 @@ class ClientDNSPilotTests(unittest.TestCase):
             state = json.loads((data / STATE).read_text())
             self.assertEqual(state["status"], "verified")
             self.assertEqual(state["stage"], "verified")
+            self.assertEqual(state["acknowledgement"], "empty")
             self.assertIn("put_request_or_acknowledgement", stages)
             self.assertIn("post_write_verification", stages)
             put.assert_called_once()
@@ -151,7 +181,9 @@ class ClientDNSPilotTests(unittest.TestCase):
                 "unifi_client_dns_pilot.load_ledger",
                 return_value={"pending": None, "owned": []},
             ),
-            patch("unifi_client_dns_pilot.put_same_value") as put,
+            patch(
+                "unifi_client_dns_pilot.put_same_value", return_value="partial"
+            ) as put,
         ):
             data = Path(folder)
             with self.assertRaises(OSError):
@@ -159,6 +191,7 @@ class ClientDNSPilotTests(unittest.TestCase):
             state = json.loads((data / STATE).read_text())
             self.assertEqual(state["status"], "pending")
             self.assertEqual(state["stage"], "acknowledged")
+            self.assertEqual(state["acknowledgement"], "partial")
             with self.assertRaises(PilotError):
                 run(data, NAME, APPROVAL)
             put.assert_called_once()
