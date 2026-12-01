@@ -8,11 +8,14 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from unifi_client_dns_pilot import (
+    ENABLE_STATE,
     STATE,
     PilotError,
     acknowledgement_kind,
     put_same_value,
+    enable_preview,
     run,
+    run_enable,
     settings_digest,
 )
 
@@ -211,3 +214,71 @@ class ClientDNSPilotTests(unittest.TestCase):
         ):
             run(Path(folder), NAME, "d" * 64)
         put.assert_not_called()
+
+    def test_enable_requires_verified_same_client_pilot(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch("unifi_client_dns_pilot.load_pilot", return_value=self.inputs),
+            self.assertRaises(PilotError),
+        ):
+            enable_preview(Path(folder), NAME)
+
+    def test_enable_journals_and_checks_expected_state(self):
+        report = {
+            **self.report,
+            "compatibility_fingerprint": "e" * 64,
+            "expected_settings_digest": "f" * 64,
+        }
+        after = {**self.report, "settings_digest": "f" * 64}
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch(
+                "unifi_client_dns_pilot.getenv",
+                return_value="/run/secrets/unifi_api_key",
+            ),
+            patch(
+                "unifi_client_dns_pilot.enable_preview",
+                return_value=(self.live, report, IDENTIFIER),
+            ),
+            patch(
+                "unifi_client_dns_pilot.load_pilot",
+                return_value=(self.live, after, IDENTIFIER),
+            ),
+            patch(
+                "unifi_client_dns_pilot.put_same_value", return_value="empty"
+            ) as put,
+        ):
+            data = Path(folder)
+            run_enable(data, NAME, APPROVAL)
+            state = json.loads((data / ENABLE_STATE).read_text())
+            self.assertEqual(state["status"], "verified")
+            self.assertEqual(state["acknowledgement"], "empty")
+            put.assert_called_once()
+
+    def test_enable_unchanged_state_not_verified(self):
+        report = {
+            **self.report,
+            "compatibility_fingerprint": "e" * 64,
+            "expected_settings_digest": "f" * 64,
+        }
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch(
+                "unifi_client_dns_pilot.getenv",
+                return_value="/run/secrets/unifi_api_key",
+            ),
+            patch(
+                "unifi_client_dns_pilot.enable_preview",
+                return_value=(self.live, report, IDENTIFIER),
+            ),
+            patch("unifi_client_dns_pilot.load_pilot", return_value=self.inputs),
+            patch(
+                "unifi_client_dns_pilot.put_same_value", return_value="empty"
+            ),
+        ):
+            data = Path(folder)
+            with self.assertRaises(PilotError):
+                run_enable(data, NAME, APPROVAL)
+            state = json.loads((data / ENABLE_STATE).read_text())
+            self.assertEqual(state["status"], "pending")
+            self.assertEqual(state["stage"], "acknowledged")

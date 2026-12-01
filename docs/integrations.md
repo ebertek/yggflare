@@ -182,6 +182,31 @@ this is not proof that every unreported setting was preserved. No
 policy deletion, new client DNS enablement or scheduler change is
 authorized by this pilot.
 
+## Client DNS state-changing enablement pilot
+
+After a verified same-client compatibility pilot, use the GUI to disable
+Local DNS Record on that same client while retaining its exact hostname
+and reservation. Confirm the A/PTR replies still match. No policy or
+policy ownership may exist for that name or address.
+
+```sh
+docker exec yggflare yggflare unifi client-dns-enable-plan HOSTNAME --json
+docker exec yggflare yggflare unifi client-dns-enable-apply HOSTNAME FINGERPRINT
+docker exec yggflare yggflare unifi client-dns-review HOSTNAME --json
+```
+
+This separate one-shot manual operation requires a verified same-target,
+same-host compatibility journal. The plan binds the disabled state and
+the expected enabled settings digest. Apply checks the fresh fingerprint
+under the shared writer lock, persists intent in
+`/data/unifi-client-dns-enable.json`, and sends only the DNS fields.
+Even an empty acknowledgement requires a fresh GET proving the flag
+changed from false to true, exactly matching known settings and A/PTR.
+Any existing enablement journal blocks another attempt; preserve both
+journals. If the operation fails, inspect the live state and do not retry
+or delete evidence. No automatic enables, policy changes, reservations
+or ownership claims are authorized. Do not edit the client concurrently.
+
 ## Guarded UniFi DNS pilot
 
 Keep automatic creation disabled for the first pilot. The mounted

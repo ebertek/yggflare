@@ -96,6 +96,13 @@ production acceptance are distinct. Never move a published version tag.
   two unchanged DNS fields only, and fresh configuration verification.
   Never replay an unverified pilot or enable new client DNS through it.
   The pilot does not establish policy ownership or authorize migration.
+  A separate one-shot manual enablement pilot may follow verified
+  compatibility on the same target and client. Require the exact retained
+  hostname with DNS disabled, matching reservation/A/PTR and no policy
+  or ownership conflict. Bind the expected enabled settings to approval,
+  journal separately, and require a fresh GET proving the flag changed
+  with other known settings unchanged. Preserve both journals and never
+  replay or automate enablement through this pilot.
 - The guarded writer creates or manually repairs approved IPv4 A policies using the
   mounted UniFi secret. Revalidate exact fingerprints, declarations,
   Cloudflare, gateway replies and policy list before writing.
