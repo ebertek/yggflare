@@ -46,6 +46,8 @@ def main(argv=None):
             "reconcile-plan",
             "canonical-review",
             "client-dns-review",
+            "client-dns-pilot-plan",
+            "client-dns-pilot-apply",
             "ipv6-review",
             "repair-plan",
             "repair-apply",
@@ -267,6 +269,29 @@ def main(argv=None):
             [sys.executable, "/app/unifi_ipv6_review.py"],
             check=False,
         ).returncode
+    if args.component == "unifi" and args.operation in {
+        "client-dns-pilot-plan",
+        "client-dns-pilot-apply",
+    }:
+        applying = args.operation == "client-dns-pilot-apply"
+        if (
+            not args.argument
+            or applying != (args.approval is not None)
+            or (applying and not re.fullmatch(r"[0-9a-f]{64}", args.approval))
+            or args.max_operations
+            or args.details
+            or (applying and args.json)
+        ):
+            parser.error(
+                "Client DNS pilot requires HOSTNAME; apply also requires SHA-256 FINGERPRINT"
+            )
+        command = [sys.executable, "/app/unifi_client_dns_pilot.py"]
+        if args.json:
+            command.append("--json")
+        command.extend(("--", args.argument))
+        if applying:
+            command.append(args.approval)
+        return subprocess.run(command, check=False).returncode
     if args.component == "unifi" and args.operation == "client-dns-review":
         if args.approval or args.max_operations or args.details:
             parser.error("unifi client-dns-review accepts a hostname and --json")

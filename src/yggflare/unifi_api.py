@@ -187,8 +187,8 @@ def select_site(config, key, fetch=get_page):
     return row_id(chosen[0]["id"])
 
 
-def get_client_configurations(config, key, site):
-    """Read legacy client settings for the already selected Integration API site."""
+def client_configuration_path(config, key, site):
+    """Resolve the fixed legacy collection path from the selected site."""
     sites = all_rows(config, key, "sites", "")
     chosen = [row for row in sites if row_id(row["id"]) == row_id(site)]
     if len(chosen) != 1 or (config[2] and config[2] != row_id(site)):
@@ -200,7 +200,11 @@ def get_client_configurations(config, key, site):
         or sum(row.get("internalReference") == reference for row in sites) != 1
     ):
         raise ValueError("Invalid UniFi legacy site reference")
-    payload = _get_json(config, key, f"/proxy/network/api/s/{reference}/rest/user")
+    return f"/proxy/network/api/s/{reference}/rest/user"
+
+
+def client_configuration_rows(payload):
+    """Validate a bounded legacy client response envelope."""
     if not isinstance(payload, dict):
         raise ValueError("Invalid UniFi client configuration response")
     meta = payload.get("meta")
@@ -214,6 +218,12 @@ def get_client_configurations(config, key, site):
     ):
         raise ValueError("Invalid UniFi client configuration collection")
     return rows
+
+
+def get_client_configurations(config, key, site):
+    """Read legacy client settings for the already selected Integration API site."""
+    path = client_configuration_path(config, key, site)
+    return client_configuration_rows(_get_json(config, key, path))
 
 
 def hostname(value):

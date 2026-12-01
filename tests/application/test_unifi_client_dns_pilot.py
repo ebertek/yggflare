@@ -1,0 +1,130 @@
+"""Client DNS compatibility pilots never intentionally alter DNS values."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from unifi_client_dns_pilot import STATE, put_same_value, run, settings_digest
+
+NAME = "device.example.net"
+ADDRESS = "192.168.10.8"
+IDENTIFIER = "12345678-1234-1234-1234-123456789abc"
+APPROVAL = "a" * 64
+
+
+class ClientDNSPilotTests(unittest.TestCase):
+    def setUp(self):
+        self.live = SimpleNamespace(target="b" * 64, key="test-key", config=(), site="")
+        self.report = {
+            "hostname": NAME,
+            "address": ADDRESS,
+            "fingerprint": APPROVAL,
+            "settings_digest": "c" * 64,
+            "payload": {"local_dns_record": NAME, "local_dns_record_enabled": True},
+        }
+        self.inputs = self.live, self.report, IDENTIFIER
+
+    def test_digest_ignores_telemetry_not_reservation(self):
+        row = {"fixed_ip": ADDRESS, "last_seen": 1}
+        self.assertEqual(settings_digest(row), settings_digest({**row, "last_seen": 2}))
+        self.assertNotEqual(
+            settings_digest(row), settings_digest({**row, "fixed_ip": "192.168.10.9"})
+        )
+
+    def test_put_uses_only_dns_fields(self):
+        acknowledgement = {
+            "_id": IDENTIFIER,
+            "local_dns_record": NAME,
+            "local_dns_record_enabled": True,
+            "use_fixedip": True,
+            "fixed_ip": ADDRESS,
+        }
+        with (
+            patch(
+                "unifi_client_dns_pilot.client_configuration_path",
+                return_value="/proxy/network/api/s/default/rest/user",
+            ),
+            patch("unifi_client_dns_pilot.connection") as connection,
+            patch(
+                "unifi_client_dns_pilot.response_json",
+                return_value={"meta": {"rc": "ok"}, "data": [acknowledgement]},
+            ),
+        ):
+            put_same_value(self.live, self.report, IDENTIFIER)
+        request = connection.return_value.request
+        self.assertEqual(request.call_args.args[0], "PUT")
+        self.assertTrue(request.call_args.args[1].endswith("/" + IDENTIFIER))
+        self.assertEqual(
+            json.loads(request.call_args.kwargs["body"]), self.report["payload"]
+        )
+        connection.return_value.close.assert_called_once()
+
+    def test_journal_before_put_and_verify(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch(
+                "unifi_client_dns_pilot.getenv",
+                return_value="/run/secrets/unifi_api_key",
+            ),
+            patch("unifi_client_dns_pilot.load_pilot", return_value=self.inputs),
+            patch(
+                "unifi_client_dns_pilot.load_ledger",
+                return_value={"pending": None, "owned": []},
+            ),
+            patch("unifi_client_dns_pilot.put_same_value") as put,
+        ):
+            data = Path(folder)
+
+            def inspect_pending(*args):
+                self.assertEqual(
+                    json.loads((data / STATE).read_text())["status"], "pending"
+                )
+
+            put.side_effect = inspect_pending
+            run(data, NAME, APPROVAL)
+            self.assertEqual(
+                json.loads((data / STATE).read_text())["status"], "verified"
+            )
+            put.assert_called_once()
+
+    def test_uncertain_write_not_replayed(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch(
+                "unifi_client_dns_pilot.getenv",
+                return_value="/run/secrets/unifi_api_key",
+            ),
+            patch("unifi_client_dns_pilot.load_pilot", return_value=self.inputs),
+            patch(
+                "unifi_client_dns_pilot.load_ledger",
+                return_value={"pending": None, "owned": []},
+            ),
+            patch("unifi_client_dns_pilot.put_same_value", side_effect=OSError) as put,
+        ):
+            data = Path(folder)
+            with self.assertRaises(OSError):
+                run(data, NAME, APPROVAL)
+            with self.assertRaises(ValueError):
+                run(data, NAME, APPROVAL)
+            put.assert_called_once()
+
+    def test_stale_approval_does_not_write(self):
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch(
+                "unifi_client_dns_pilot.getenv",
+                return_value="/run/secrets/unifi_api_key",
+            ),
+            patch("unifi_client_dns_pilot.load_pilot", return_value=self.inputs),
+            patch(
+                "unifi_client_dns_pilot.load_ledger",
+                return_value={"pending": None, "owned": []},
+            ),
+            patch("unifi_client_dns_pilot.put_same_value") as put,
+            self.assertRaises(ValueError),
+        ):
+            run(Path(folder), NAME, "d" * 64)
+        put.assert_not_called()

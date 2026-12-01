@@ -136,6 +136,39 @@ on gateways that accept the existing API key for the legacy GET.
 
 See [UniFi DNS records and local hostnames](https://help.ui.com/hc/en-us/articles/15179064940439-UniFi-DNS-Records-and-Local-Hostnames).
 
+## Client DNS API compatibility pilot
+
+The legacy client configuration endpoint has been observed to accept a
+GUI PUT with DNS settings and other client settings. API-key write
+authorization and a minimal two-field PUT still require live verification.
+
+Choose a connected client already configured manually with its exact
+inventory hostname, matching reservation and gateway A/PTR, and no
+matching Policy Engine record or ownership entry. Pause concurrent
+client setting edits. Review the plan before approving a same-value PUT:
+
+```sh
+docker exec yggflare yggflare unifi client-dns-pilot-plan HOSTNAME --json
+docker exec yggflare yggflare unifi client-dns-pilot-apply HOSTNAME FINGERPRINT
+docker exec yggflare yggflare unifi client-dns-review HOSTNAME --json
+```
+
+The mounted UniFi secret is required for apply. The plan binds the live
+target, declarations, policy evidence and known client settings. Apply
+uses the shared UniFi writer lock, checks pending and owned policy
+operations, journals intent in `/data/unifi-client-dns-pilot.json`,
+and submits only the two existing DNS values. It requires a matching
+acknowledgement and fresh configuration and DNS evidence. A failed or
+ambiguous attempt remains pending and blocks another client pilot; do
+not replay it or remove the journal without reviewing the client state.
+
+This is a compatibility test, not a migration or ownership claim.
+No changes are intended, but minimal PUT behavior is not established
+until tested. Known configuration fields are checked after the request;
+this is not proof that every unreported setting was preserved. No
+policy deletion, new client DNS enablement or scheduler change is
+authorized by this pilot.
+
 ## Guarded UniFi DNS pilot
 
 Keep automatic creation disabled for the first pilot. The mounted
