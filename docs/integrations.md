@@ -166,6 +166,14 @@ numeric HTTP status only. The journal's optional stage is `intent`,
 `acknowledged` or `verified`; older pending journals lack this detail.
 Intent alone cannot establish that the HTTP request was sent. No
 response body, credential, or raw client record is logged.
+For HTTP 200 with a valid success envelope, the pilot distinguishes
+full, partial and empty acknowledgement data. Multiple rows or any
+explicit conflicting identity, reservation or DNS value are rejected.
+Sparse acknowledgements require the same fresh full configuration and
+A/PTR checks as full acknowledgements. The acknowledgement category is
+recorded in the journal. A same-value request accepted with unchanged
+settings does not prove that the API can modify client settings; a
+separate guarded state-changing test is required before migration.
 
 This is a compatibility test, not a migration or ownership claim.
 No changes are intended, but minimal PUT behavior is not established
