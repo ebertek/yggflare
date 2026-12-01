@@ -94,6 +94,70 @@ class ClientDNSReviewTests(unittest.TestCase):
             self.run_review()["rows"][0]["decision"], "dns_or_alias_review"
         )
 
+    def configured(self, **changes):
+        return {
+            "mac": MAC,
+            "use_fixedip": True,
+            "fixed_ip": IP,
+            "local_dns_record_enabled": False,
+            "local_dns_record": "",
+            **changes,
+        }
+
+    def configured_review(self, configurations):
+        return review(
+            self.compare(),
+            self.entries,
+            self.clients,
+            "192.168.10.1",
+            observe=self.observe,
+            configurations=configurations,
+        )
+
+    def test_offline_reserved_client_is_candidate(self):
+        self.clients = []
+        report = self.configured_review([self.configured()])
+        row = report["rows"][0]
+        self.assertEqual(row["decision"], "client_dns_candidate")
+        self.assertEqual(row["reservation"], "matched")
+        self.assertEqual(row["client_dns"], "disabled")
+        self.assertFalse(row["connected_identity"])
+        self.assertEqual(row["reverse"], "matched")
+        self.assertNotIn(MAC, json.dumps(report))
+
+    def test_existing_client_dns_separate_from_gateway_replies(self):
+        report = self.configured_review(
+            [self.configured(local_dns_record_enabled=True, local_dns_record=NAME)]
+        )
+        self.assertEqual(report["rows"][0]["decision"], "client_dns_configured")
+        self.assertEqual(report["client_configuration_counts"]["local_dns_enabled"], 1)
+
+    def test_reservation_and_name_conflicts(self):
+        for changes, decision in (
+            ({"use_fixedip": False}, "reservation_disabled"),
+            ({"fixed_ip": "192.168.10.9"}, "reservation_mismatch"),
+            (
+                {"local_dns_record_enabled": True, "local_dns_record": "other.test"},
+                "client_dns_name_conflict",
+            ),
+        ):
+            with self.subTest(changes=changes):
+                row = self.configured_review([self.configured(**changes)])["rows"][0]
+                self.assertEqual(row["decision"], decision)
+                self.assertEqual(row["forward"], "not_checked")
+
+    def test_duplicate_configuration_and_address_conflicts(self):
+        row = self.configured_review([self.configured(), self.configured()])["rows"][0]
+        self.assertEqual(row["decision"], "ambiguous_client_configuration")
+        row = self.configured_review(
+            [self.configured(), self.configured(mac="02:00:00:00:00:02")]
+        )["rows"][0]
+        self.assertEqual(row["decision"], "reservation_address_conflict")
+
+    def test_invalid_configuration_fails_closed(self):
+        with self.assertRaises(ValueError):
+            self.configured_review([self.configured(use_fixedip="true")])
+
     def test_cli_dispatch(self):
         with patch.object(cli.subprocess, "run") as process:
             process.return_value.returncode = 0
