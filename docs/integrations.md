@@ -158,6 +158,24 @@ The existing scheduler and write commands are unchanged. No fingerprint
 or executable operations are emitted; future migration requires a separate
 guarded workflow and post-removal verification.
 
+## Client DNS migration preflight
+
+After the compatibility and enablement pilots are verified, inspect one
+connected candidate with an exact automatically owned policy:
+
+```sh
+docker exec yggflare yggflare unifi client-dns-migration-plan HOSTNAME --json
+```
+
+The preflight requires linked same-target verified pilot journals,
+unique declarations, reservation and A/PTR matches, an unchanged
+automatically owned policy without custom metadata, and no pending policy
+operation. A disabled DNS name must be empty or already match the desired
+hostname. It binds the existing policy and client settings, expected enabled
+settings, declarations and ownership to an evidence fingerprint. It does
+not expose client IDs, MAC addresses or unrelated settings. No apply command
+exists; this fingerprint does not authorize any mutation.
+
 ## Client DNS API compatibility pilot
 
 The legacy client configuration endpoint has been observed to accept a

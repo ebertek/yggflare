@@ -47,6 +47,7 @@ def main(argv=None):
             "canonical-review",
             "client-dns-review",
             "hybrid-dns-plan",
+            "client-dns-migration-plan",
             "client-dns-pilot-plan",
             "client-dns-pilot-apply",
             "client-dns-enable-plan",
@@ -298,6 +299,14 @@ def main(argv=None):
         command.extend(("--", args.argument))
         if applying:
             command.append(args.approval)
+        return subprocess.run(command, check=False).returncode
+    if args.component == "unifi" and args.operation == "client-dns-migration-plan":
+        if not args.argument or args.approval or args.max_operations or args.details:
+            parser.error("unifi client-dns-migration-plan requires HOSTNAME and accepts --json")
+        command = [sys.executable, "/app/unifi_client_dns_migration.py"]
+        if args.json:
+            command.append("--json")
+        command.extend(("--", args.argument))
         return subprocess.run(command, check=False).returncode
     if args.component == "unifi" and args.operation == "hybrid-dns-plan":
         if args.argument or args.approval or args.max_operations or args.details:
