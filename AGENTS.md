@@ -246,6 +246,25 @@ Report tests actually run and outstanding validation. Ask only when a
 material decision or missing evidence requires operator input.
 
 Breaking changes are acceptable when needed; avoid speculative
-compatibility layers. Track roadmap and live acceptance in
-[issue #65](https://github.com/ebertek/yggflare/issues/65), not this guide.
+compatibility layers.
+
+### Roadmap maintenance
+
+[Issue #65](https://github.com/ebertek/yggflare/issues/65) is the
+authoritative roadmap. Maintain its issue body, not just its comments.
+
+- Before starting roadmap-related work, read the current issue and relevant
+  merged/open PRs. Add missing work and reconcile stale checklist entries.
+- When opening or updating a relevant PR, link #65 and update the roadmap
+  with the PR reference, implementation status and outstanding acceptance.
+- After merge, check off the implemented scope in the issue body. Keep
+  deployment, CI/release and live acceptance separate; check off only
+  milestones supported by evidence. Do not equate merge with live success.
+- After receiving operator verification, update the corresponding acceptance
+  entry and next action in the body. Preserve historical evidence through
+  sanitized comments or links; never publish private logs or inventory.
+- Keep next development, pending acceptance and completed work distinct.
+  Avoid duplicating backlog items or deleting unresolved work. If the issue
+  cannot be updated, report the blocker explicitly.
+
 See [operations](docs/operations.md) for deployment verification.
