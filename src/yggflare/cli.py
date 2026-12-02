@@ -302,7 +302,9 @@ def main(argv=None):
         return subprocess.run(command, check=False).returncode
     if args.component == "unifi" and args.operation == "client-dns-migration-plan":
         if not args.argument or args.approval or args.max_operations or args.details:
-            parser.error("unifi client-dns-migration-plan requires HOSTNAME and accepts --json")
+            parser.error(
+                "unifi client-dns-migration-plan requires HOSTNAME and accepts --json"
+            )
         command = [sys.executable, "/app/unifi_client_dns_migration.py"]
         if args.json:
             command.append("--json")

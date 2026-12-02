@@ -29,7 +29,10 @@ OP = {
 class MigrationTests(unittest.TestCase):
     def setUp(self):
         self.policies = [
-            {"id": ID, **{key: value for key, value in OP.items() if key != "operation"}}
+            {
+                "id": ID,
+                **{key: value for key, value in OP.items() if key != "operation"},
+            }
         ]
         self.ledger = {
             "owned": [{"operation": OP.copy(), "manual": False, "policy_id": ID}],

@@ -41,7 +41,8 @@ def verified_pilots(compatibility, enablement, target):
         or compatibility["fingerprint"] != enablement.get("compatibility_fingerprint")
         or not DIGEST.fullmatch(str(enablement.get("expected_settings_digest", "")))
         or not DIGEST.fullmatch(str(enablement.get("before_settings_digest", "")))
-        or enablement["before_settings_digest"] == enablement["expected_settings_digest"]
+        or enablement["before_settings_digest"]
+        == enablement["expected_settings_digest"]
     ):
         raise MigrationError("Client DNS pilot evidence is inconsistent")
     return enablement["fingerprint"]
@@ -54,7 +55,9 @@ def migration_report(
     if not selected or hostname(selected) != selected:
         raise MigrationError("Select one exact hostname")
     if ledger["pending"] is not None or not ledger["pilot_verified"]:
-        raise MigrationError("Policy journal is pending or lacks verified pilot evidence")
+        raise MigrationError(
+            "Policy journal is pending or lacks verified pilot evidence"
+        )
     if policy_fingerprint(policies) != live.policies_id:
         raise MigrationError("Live policy evidence changed during review")
     rows = review(
@@ -80,7 +83,9 @@ def migration_report(
         or (selected, address) not in targets
         or ownership(selected, address, policies, ledger) != "automatic"
     ):
-        raise MigrationError("Client or owned policy migration prerequisites are incomplete")
+        raise MigrationError(
+            "Client or owned policy migration prerequisites are incomplete"
+        )
     declarations = [entry for entry in entries if entry["hostname"] == selected]
     if len(declarations) != 1:
         raise MigrationError("Client declaration is not unique")
@@ -166,7 +171,15 @@ def run(selected):
     policies = all_rows(live.config, live.key, "dns", live.site)
     targets = automatic_targets(live.comparison["source_zone"])
     report = migration_report(
-        live, entries, clients, configurations, policies, ledger, targets, selected, pilot
+        live,
+        entries,
+        clients,
+        configurations,
+        policies,
+        ledger,
+        targets,
+        selected,
+        pilot,
     )
     if (
         load_ledger(path, live.target) != ledger
