@@ -15,7 +15,7 @@ from unifi_reconcile_plan import policy_fingerprint
 NAME = "device.example.net"
 IP = "192.168.10.8"
 MAC = "00:11:22:33:44:55"
-ID = "0123456789abcdef01234567"
+ID = "01234567-89ab-cdef-0123-456789abcdef"
 OP = {
     "operation": "create",
     "type": "A_RECORD",
