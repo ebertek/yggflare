@@ -136,6 +136,28 @@ on gateways that accept the existing API key for the legacy GET.
 
 See [UniFi DNS records and local hostnames](https://help.ui.com/hc/en-us/articles/15179064940439-UniFi-DNS-Records-and-Local-Hostnames).
 
+## Hybrid DNS backend assessment
+
+```sh
+docker exec yggflare yggflare unifi hybrid-dns-plan --json
+```
+
+This read-only assessment combines live client configuration, exact
+Compose/static declarations, Cloudflare A records, gateway A/PTR replies,
+live policies and the validated policy ownership journal. It prefers
+verified client DNS for eligible physical devices and preserves Policy
+Engine coverage for other eligible endpoints. Unknown, conflicting or
+undeclared evidence remains review-only.
+
+Potential savings count only exact unchanged automatically owned policies
+with a connected, uniquely declared client, matching reservation and
+A/PTR, and no pending policy operation. Manual, legacy and unmanaged
+policies are protected. A matching reply does not identify its source.
+Potential savings are not permission to delete or proof of quota behavior.
+The existing scheduler and write commands are unchanged. No fingerprint
+or executable operations are emitted; future migration requires a separate
+guarded workflow and post-removal verification.
+
 ## Client DNS API compatibility pilot
 
 The legacy client configuration endpoint has been observed to accept a

@@ -46,6 +46,7 @@ def main(argv=None):
             "reconcile-plan",
             "canonical-review",
             "client-dns-review",
+            "hybrid-dns-plan",
             "client-dns-pilot-plan",
             "client-dns-pilot-apply",
             "client-dns-enable-plan",
@@ -297,6 +298,13 @@ def main(argv=None):
         command.extend(("--", args.argument))
         if applying:
             command.append(args.approval)
+        return subprocess.run(command, check=False).returncode
+    if args.component == "unifi" and args.operation == "hybrid-dns-plan":
+        if args.argument or args.approval or args.max_operations or args.details:
+            parser.error("unifi hybrid-dns-plan accepts only --json")
+        command = [sys.executable, "/app/unifi_hybrid_dns.py"]
+        if args.json:
+            command.append("--json")
         return subprocess.run(command, check=False).returncode
     if args.component == "unifi" and args.operation == "client-dns-review":
         if args.approval or args.max_operations or args.details:
