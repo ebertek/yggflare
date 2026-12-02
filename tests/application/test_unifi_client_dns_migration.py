@@ -110,6 +110,34 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaises(MigrationError):
             self.report()
 
+    def test_user_defined_origin_is_supported_and_bound(self):
+        before = self.report()
+        self.policies[0]["metadata"] = {"origin": "USER_DEFINED"}
+        self.live.policies_id = policy_fingerprint(self.policies)
+        after = self.report()
+        self.assertNotEqual(before["policy_digest"], after["policy_digest"])
+        self.assertNotEqual(before["fingerprint"], after["fingerprint"])
+
+    def test_unrecognized_origin_and_fields_block(self):
+        for metadata in (
+            {"origin": "SYSTEM_DEFINED"},
+            {"origin": "DERIVED"},
+            {"origin": "unknown"},
+            {"origin": "USER_DEFINED", "extra": True},
+            {"origin": None},
+            [],
+        ):
+            with self.subTest(metadata=metadata):
+                self.policies[0]["metadata"] = metadata
+                self.live.policies_id = policy_fingerprint(self.policies)
+                with self.assertRaises(MigrationError):
+                    self.report()
+        self.policies[0]["metadata"] = {"origin": "USER_DEFINED"}
+        self.policies[0]["unexpected"] = True
+        self.live.policies_id = policy_fingerprint(self.policies)
+        with self.assertRaises(MigrationError):
+            self.report()
+
     def test_metadata_and_stale_client_settings_block(self):
         self.policies[0]["metadata"] = {"name": "custom"}
         self.live.policies_id = policy_fingerprint(self.policies)

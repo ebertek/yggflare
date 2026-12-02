@@ -169,7 +169,8 @@ docker exec yggflare yggflare unifi client-dns-migration-plan HOSTNAME --json
 
 The preflight requires linked same-target verified pilot journals,
 unique declarations, reservation and A/PTR matches, an unchanged
-automatically owned policy without custom metadata, and no pending policy
+automatically owned policy with no metadata or exactly the documented
+`{"origin": "USER_DEFINED"}` response metadata, and no pending policy
 operation. A disabled DNS name must be empty or already match the desired
 hostname. It binds the existing policy and client settings, expected enabled
 settings, declarations and ownership to an evidence fingerprint. It does

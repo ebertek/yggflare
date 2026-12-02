@@ -266,6 +266,15 @@ def policy_matches(policy, operation):
     )
 
 
+def migration_policy_matches(policy, operation):
+    """Recognize only the exact owned A policy and known response metadata."""
+    return (
+        policy_matches(policy, operation)
+        and policy.get("metadata") in (None, {}, {"origin": "USER_DEFINED"})
+        and not set(policy) - (set(operation) - {"operation"} | {"id", "metadata"})
+    )
+
+
 def create_policy(live, key, operation):
     if not valid_operation(operation):
         raise ApplyError("Create operation failed validation")
