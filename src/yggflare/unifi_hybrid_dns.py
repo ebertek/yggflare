@@ -41,9 +41,7 @@ def ownership(name, address, policies, ledger):
     operation = entry["operation"]
     if operation["domain"] != name or operation["ipv4Address"] != address:
         return "conflict"
-    matching = [
-        policy for policy in policies if policy.get("id") == entry["policy_id"]
-    ]
+    matching = [policy for policy in policies if policy.get("id") == entry["policy_id"]]
     if len(matching) != 1 or not policy_matches(matching[0], operation):
         return "drift"
     if entry["manual"]:
@@ -89,13 +87,13 @@ def client_choice(row, owner, policy, pending, pilot_verified):
         or replies != MATCHED
     ):
         return "review", "migration_prerequisites_incomplete", False
-    reason = (
-        "duplicate_backend_review" if configured else "migration_candidate"
-    )
+    reason = "duplicate_backend_review" if configured else "migration_candidate"
     return "client_dns", reason, True
 
 
-def assess(comparison, client_report, policy_report, policies, ledger, targets, indexed):
+def assess(
+    comparison, client_report, policy_report, policies, ledger, targets, indexed
+):
     """Combine exact declarations, configuration, policy and observed DNS evidence."""
     clients = {row["hostname"]: row for row in client_report["rows"]}
     planned = {row["hostname"]: row for row in policy_report["rows"]}
