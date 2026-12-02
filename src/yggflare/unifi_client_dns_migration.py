@@ -110,10 +110,7 @@ def migration_report(
     )
     operation = owned["operation"]
     matched = [item for item in policies if item.get("id") == owned["policy_id"]]
-    if (
-        len(matched) != 1
-        or not migration_policy_matches(matched[0], operation)
-    ):
+    if len(matched) != 1 or not migration_policy_matches(matched[0], operation):
         raise MigrationError("Owned policy has unsupported or modified fields")
     expected = {
         **client,
