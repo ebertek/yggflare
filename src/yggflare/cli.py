@@ -48,6 +48,8 @@ def main(argv=None):
             "client-dns-review",
             "client-dns-pilot-plan",
             "client-dns-pilot-apply",
+            "client-dns-enable-plan",
+            "client-dns-enable-apply",
             "ipv6-review",
             "repair-plan",
             "repair-apply",
@@ -272,8 +274,10 @@ def main(argv=None):
     if args.component == "unifi" and args.operation in {
         "client-dns-pilot-plan",
         "client-dns-pilot-apply",
+        "client-dns-enable-plan",
+        "client-dns-enable-apply",
     }:
-        applying = args.operation == "client-dns-pilot-apply"
+        applying = args.operation.endswith("-apply")
         if (
             not args.argument
             or applying != (args.approval is not None)
@@ -286,6 +290,8 @@ def main(argv=None):
                 "Client DNS pilot requires HOSTNAME; apply also requires SHA-256 FINGERPRINT"
             )
         command = [sys.executable, "/app/unifi_client_dns_pilot.py"]
+        if args.operation.startswith("client-dns-enable-"):
+            command.append("--enable")
         if args.json:
             command.append("--json")
         command.extend(("--", args.argument))
