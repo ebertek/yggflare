@@ -28,8 +28,10 @@ from yggflare_config import cloudflare_settings
 from yggflare_env import getenv
 
 
-def legacy_absence(live, operation, policies, identifier):
-    """Check additional legacy dependencies, without exporting source or API data."""
+def check_policy_dependencies(
+    live, operation, policies, identifier, *, preserve_primary=False
+):
+    """Check Cloudflare, UniFi, Compose and Docker dependencies on an exact target."""
     from controller import snapshot
 
     name, address = operation["domain"], operation["ipv4Address"]
@@ -46,13 +48,29 @@ def legacy_absence(live, operation, policies, identifier):
             ("internal_zone_id", internal),
         )
     ):
-        raise writer.ApplyError("Legacy UniFi DNS scope changed")
+        raise writer.ApplyError("UniFi policy dependency DNS scope changed")
     sibling = name.removesuffix("." + zone) + "." + settings["external_zone"]
+    reverse = ipaddress.IPv4Address(address).reverse_pointer
     records = checked_records(client.list_dns(external))
-    for row in [*live.records, *records]:
+    if not isinstance(live.records, tuple) or not live.records:
+        raise writer.ApplyError("Complete internal DNS evidence is required")
+    internal_records = checked_records(list(live.records))
+    if preserve_primary:
+        primary = [
+            row
+            for row in internal_records
+            if row["name"] == name
+            and row["type"] == "A"
+            and row["content"] == address
+            and row.get("proxied") is False
+        ]
+        if len(primary) != 1:
+            raise writer.ApplyError("Expected one exact retained primary A record")
+        internal_records = [row for row in internal_records if row is not primary[0]]
+    for row in [*internal_records, *records]:
         record_name = row["name"].lower().rstrip(".")
         if (
-            record_name in (name, sibling)
+            record_name in (name, sibling, reverse)
             or record_name.endswith("." + name)
             or (
                 record_name.startswith("*.")
@@ -62,14 +80,12 @@ def legacy_absence(live, operation, policies, identifier):
             )
             or mentions([row.get("content"), row.get("data")], name, address)
         ):
-            raise writer.ApplyError(
-                "Legacy UniFi policy still referenced by Cloudflare"
-            )
+            raise writer.ApplyError("UniFi policy target is referenced by Cloudflare")
     for policy in policies:
         if row_id(policy["id"]) == identifier:
             continue
-        if mentions(policy, name, address):
-            raise writer.ApplyError("Legacy UniFi policy has a local dependency")
+        if mentions(policy, name, address) or mentions(policy, reverse, address):
+            raise writer.ApplyError("UniFi policy target has a local policy dependency")
     with (
         tempfile.TemporaryDirectory() as first,
         tempfile.TemporaryDirectory() as second,
@@ -86,10 +102,17 @@ def legacy_absence(live, operation, policies, identifier):
             or mentions(containers, name, address)
         ):
             raise writer.ApplyError(
-                "Legacy UniFi policy still referenced by Compose or Docker"
+                "UniFi policy target is referenced by Compose or Docker"
             )
         if snapshot_digest(snapshot(Path(second))) != before:
-            raise writer.ApplyError("Legacy UniFi source changed during review")
+            raise writer.ApplyError(
+                "UniFi policy dependency source changed during review"
+            )
+
+
+def legacy_absence(live, operation, policies, identifier):
+    """Retired legacy policies require complete dependency absence."""
+    check_policy_dependencies(live, operation, policies, identifier)
 
 
 def review_claim(data, live, ledger, selected, policies):

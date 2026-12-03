@@ -27,26 +27,32 @@ DNS_TIMEOUT = 2
 
 
 def query(gateway, name, kind):
+    status, records, _ = query_with_ttl(gateway, name, kind)
+    return status, records
+
+
+def query_with_ttl(gateway, name, kind):
+    """Return the maximum answer TTL only after verifying the reply and its RRsets."""
     request = dns.message.make_query(name, kind)
     try:
         reply, _ = dns.query.udp_with_fallback(request, gateway, timeout=DNS_TIMEOUT)
     except dns.exception.Timeout:
-        return "timeout", []
+        return "timeout", [], None
     except OSError:
-        return "transport_error", []
+        return "transport_error", [], None
     except dns.exception.DNSException:
-        return "query_error", []
+        return "query_error", [], None
     if (
         not request.is_response(reply)
         or reply.question != request.question
         or reply.flags & dns.flags.TC
     ):
-        return "unexpected_answer", []
+        return "unexpected_answer", [], None
     code = reply.rcode()
     if code != dns.rcode.NOERROR and reply.answer:
-        return "unexpected_answer", []
+        return "unexpected_answer", [], None
     if code != dns.rcode.NOERROR:
-        return dns.rcode.to_text(code).lower(), []
+        return dns.rcode.to_text(code).lower(), [], None
     question = request.question[0]
     records = set()
     for rrset in reply.answer:
@@ -55,7 +61,7 @@ def query(gateway, name, kind):
             or rrset.rdclass != question.rdclass
             or rrset.rdtype != question.rdtype
         ):
-            return "unexpected_answer", []
+            return "unexpected_answer", [], None
         records.update(
             (
                 record.address
@@ -65,8 +71,8 @@ def query(gateway, name, kind):
             for record in rrset
         )
     if records:
-        return "answered", sorted(records)
-    return ("unexpected_answer", []) if reply.answer else ("nodata", [])
+        return "answered", sorted(records), max(rrset.ttl for rrset in reply.answer)
+    return ("unexpected_answer" if reply.answer else "nodata"), [], None
 
 
 def verify(plan_result, gateway, selected="", request=query):

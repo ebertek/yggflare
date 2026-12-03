@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
 
@@ -19,6 +20,63 @@ from test_unifi_retirement import (
     PROTECTED,
     live,
 )
+
+
+class PolicyDependencyTests(unittest.TestCase):
+    def test_only_single_exact_primary_is_excepted_for_migration(self):
+        primary = {
+            "id": "a" * 32,
+            "name": NAME,
+            "type": "A",
+            "content": ADDRESS,
+            "proxied": False,
+        }
+        source = SimpleNamespace(
+            comparison={"source_zone": NAME.split(".", 1)[1]},
+            records=(primary,),
+            token="fixture",
+        )
+        with (
+            patch("controller.snapshot", side_effect=lambda root: root),
+            patch.object(legacy, "snapshot_digest", return_value="stable"),
+            patch.object(legacy, "compose_evidence", return_value=(set(), set(), [])),
+            patch.object(legacy, "docker_containers", return_value=[]),
+            patch.object(legacy, "runtime_evidence", return_value=(set(), set())),
+            patch.object(
+                legacy,
+                "cloudflare_settings",
+                return_value={"account_id": "b" * 32, "external_zone": "example.org"},
+            ),
+            patch.object(legacy, "CloudflareClient") as factory,
+        ):
+            client = factory.return_value
+            client.zone_id.side_effect = lambda zone, _: (
+                "c" * 32 if zone == "example.org" else "d" * 32
+            )
+            client.list_dns.return_value = []
+            legacy.check_policy_dependencies(
+                source, OPERATION, [POLICY_ROW], POLICY, preserve_primary=True
+            )
+            with self.assertRaisesRegex(writer.ApplyError, "referenced by Cloudflare"):
+                legacy.legacy_absence(source, OPERATION, [POLICY_ROW], POLICY)
+            source.records = (primary, {**primary, "id": "e" * 32})
+            with self.assertRaisesRegex(writer.ApplyError, "one exact"):
+                legacy.check_policy_dependencies(
+                    source, OPERATION, [POLICY_ROW], POLICY, preserve_primary=True
+                )
+            source.records = (primary,)
+            client.list_dns.return_value = [
+                {
+                    "id": "e" * 32,
+                    "name": "alias.example.org",
+                    "type": "CNAME",
+                    "content": NAME + ".",
+                }
+            ]
+            with self.assertRaisesRegex(writer.ApplyError, "referenced by Cloudflare"):
+                legacy.check_policy_dependencies(
+                    source, OPERATION, [POLICY_ROW], POLICY, preserve_primary=True
+                )
 
 
 class LegacyUniFiTests(unittest.TestCase):

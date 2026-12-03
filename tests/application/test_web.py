@@ -1,6 +1,7 @@
 """Read-only web presentation and inventory integration tests."""
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -375,6 +376,42 @@ click();assert.deepEqual(current.map(r=>r.cells[0].textContent),['10.4.21.100','
                 data = web.model()
             self.assertEqual(data["hosts"][0]["status"], "unmanaged")
             self.assertIn("10.4.21.192/27", web.render("inventory", data))
+
+    def test_inventory_grouping_is_configurable_across_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "network-inventory").mkdir()
+            (root / "static-hosts.json").write_text(
+                '{"hosts":[{"hostname":"fixture.example","ipv4":"10.4.20.32"}]}'
+            )
+            (root / "network-inventory/state.json").write_text(
+                '{"hosts":{"10.4.20.31":{}}}'
+            )
+            self.docker.return_value = (
+                [{"ipv4": "10.4.21.127", "hostname": "container.example"}],
+                [],
+            )
+            with (
+                patch.object(web, "CONFIG", root),
+                patch.object(web, "DATA", root),
+                patch.object(web, "local_macvlan_interfaces", return_value={}),
+                patch.dict(os.environ, {"YGGFLARE_WEB_IPV4_GROUP_PREFIX": "23"}),
+            ):
+                hosts = web.model()["hosts"]
+                self.assertEqual(
+                    {item["ipv4"]: item["subnet"] for item in hosts},
+                    {
+                        "10.4.20.31": "10.4.20.0/23",
+                        "10.4.20.32": "10.4.20.0/23",
+                        "10.4.21.127": "10.4.20.0/23",
+                    },
+                )
+                self.assertEqual(self.docker.call_args.args[1], web.NETWORK)
+            with patch.dict(os.environ, {"YGGFLARE_WEB_IPV4_GROUP_PREFIX": "33"}):
+                with self.assertRaisesRegex(
+                    ValueError, "YGGFLARE_WEB_IPV4_GROUP_PREFIX"
+                ):
+                    web.model()
 
     def test_discovery_shows_confidence_and_escaped_history_without_merging(self):
         history = {

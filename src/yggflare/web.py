@@ -4,6 +4,7 @@ import csv
 import io
 import ipaddress
 import json
+import re
 import socket
 import sys
 import traceback
@@ -119,8 +120,19 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def inventory_group(address, prefix):
+    try:
+        return str(ipaddress.IPv4Network(f"{address}/{prefix}", strict=False))
+    except ValueError:
+        return "Unassigned"
+
+
 def model():
     """Combine static inventory, read-only Docker metadata and saved scans."""
+    setting = "YGGFLARE_WEB_IPV4_GROUP_PREFIX"
+    prefix = getenv(setting, "27")
+    if not re.fullmatch(r"[0-9]{1,2}", prefix) or not 0 <= int(prefix) <= 32:
+        raise ValueError(f"{setting} must be an IPv4 prefix length from 0 to 32")
     inventory = read_json(CONFIG / "static-hosts.json")
     state = read_json(DATA / "network-inventory" / "state.json")
     ownership = read_json(DATA / "managed-hosts.json")
@@ -132,10 +144,6 @@ def model():
         if not isinstance(ip, str):
             continue
         known.add(ip)
-        try:
-            subnet = str(ipaddress.ip_network(f"{ip}/27", strict=False))
-        except ValueError:
-            subnet = "Unassigned"
         observed = state.get("hosts", {}).get(ip, {})
         ports = item.get("ports", [])
         declared_ports = [
@@ -151,7 +159,7 @@ def model():
                 "description": item.get("notes", item.get("description", "")),
                 "aliases": item.get("aliases", []),
                 "ipv6": item.get("ipv6", ""),
-                "subnet": subnet,
+                "subnet": inventory_group(ip, prefix),
                 "ports": declared_ports,
                 "observed_ports": observed.get("ports", []),
                 "last_seen": state.get("scanned_at", "") if observed else "",
@@ -184,11 +192,7 @@ def model():
         hosts.append(
             {
                 **item,
-                "subnet": (
-                    str(ipaddress.ip_network(f"{ip}/27", strict=False))
-                    if ip
-                    else "Unassigned"
-                ),
+                "subnet": inventory_group(ip, prefix),
                 "observed_ports": observed.get("ports", []),
                 "last_seen": state.get("scanned_at", "") if observed else "",
             }
@@ -199,10 +203,6 @@ def model():
     for ip, observed in state.get("hosts", {}).items():
         if ip in known:
             continue
-        try:
-            subnet = str(ipaddress.ip_network(f"{ip}/27", strict=False))
-        except ValueError:
-            subnet = "Unassigned"
         interface = local.get(ip)
         if (
             interface
@@ -218,7 +218,7 @@ def model():
                 "description": "Not in static inventory",
                 "aliases": [],
                 "ipv6": "",
-                "subnet": subnet,
+                "subnet": inventory_group(ip, prefix),
                 "ports": [],
                 "observed_ports": observed.get("ports", []),
                 "last_seen": state.get("scanned_at", ""),

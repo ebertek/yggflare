@@ -13,6 +13,7 @@ from datetime import date
 from cloudflare_api import IDENTIFIER
 from cloudflare_live_diff import DOCKER_NETWORK, index_records
 from yggflare_config import domain, network
+from yggflare_env import getenv
 
 STATIC_NETWORK = network("YGGFLARE_DEVICES_CIDR")
 HOST = re.compile(
@@ -132,6 +133,25 @@ def validate_aliases(entry, hostname):
     return aliases
 
 
+def reserved_inventory_address(address):
+    """Keep actual LAN edges and optionally reserve subdivisions in the allocation."""
+    setting = "YGGFLARE_STATIC_IPV4_RESERVED_BLOCK_PREFIX"
+    prefix = getenv(setting, "27")
+    if prefix != "none" and (
+        not re.fullmatch(r"[0-9]{1,2}", prefix) or not 1 <= int(prefix) <= 30
+    ):
+        raise ValueError(
+            f"{setting} must be an IPv4 prefix length from 1 to 30 or none"
+        )
+    lan = network("YGGFLARE_LAN_CIDR")
+    if address in (lan.network_address, lan.broadcast_address):
+        return True
+    if prefix == "none":
+        return False
+    block = ipaddress.IPv4Network((address, int(prefix)), strict=False)
+    return address in (block.network_address, block.broadcast_address)
+
+
 def validate_additional_ipv4(hostname, value):
     """Accept only explicitly declared, non-boundary Docker-side A addresses.
 
@@ -147,11 +167,12 @@ def validate_additional_ipv4(hostname, value):
             address = ipaddress.IPv4Address(raw)
         except ValueError as error:
             raise ValueError(f"{hostname}: invalid additional_ipv4 address") from error
-        allocation = ipaddress.ip_network(f"{address}/27", strict=False)
         if (
             str(address) != raw
             or address not in DOCKER_NETWORK
-            or address in {allocation.network_address, allocation.broadcast_address}
+            or address
+            in (DOCKER_NETWORK.network_address, DOCKER_NETWORK.broadcast_address)
+            or reserved_inventory_address(address)
             or raw in addresses
         ):
             raise ValueError(f"{hostname}: invalid additional_ipv4 address")
@@ -189,12 +210,10 @@ def validated_entry(entry, index):
         address = ipaddress.IPv4Address(value)
     except ValueError as error:
         raise ValueError(f"{hostname}: invalid IPv4 address") from error
-    allocation_group = ipaddress.ip_network(f"{address}/27", strict=False)
-    edges = (allocation_group.network_address, allocation_group.broadcast_address)
     if (
         str(address) != value
         or address not in STATIC_NETWORK
-        or address in edges
+        or reserved_inventory_address(address)
         or address in DOCKER_NETWORK
     ):
         raise ValueError(f"{hostname}: address is outside the static host subnet")

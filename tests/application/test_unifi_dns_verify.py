@@ -10,7 +10,7 @@ import dns.message
 import dns.rcode
 import dns.rrset
 from unifi_dns import CANONICAL_TAG, plan
-from unifi_dns_verify import query, verify
+from unifi_dns_verify import query, query_with_ttl, verify
 
 LAN = ipaddress.IPv4Network("192.168.10.0/24")
 GATEWAY = "192.168.10.1"
@@ -108,6 +108,17 @@ class UniFiDNSVerificationTests(unittest.TestCase):
                 patch("dns.query.udp_with_fallback", side_effect=failure),
             ):
                 self.assertEqual(query(GATEWAY, name, "A"), (expected, []))
+
+    def test_exact_reply_includes_observed_ttl(self):
+        name = f"b.{ZONE}."
+
+        def answer(req, gateway, **kwargs):
+            reply = dns.message.make_response(req)
+            reply.answer.append(dns.rrset.from_text(name, 93, "IN", "A", IP))
+            return reply, False
+
+        with patch("dns.query.udp_with_fallback", side_effect=answer):
+            self.assertEqual(query_with_ttl(GATEWAY, name, "A"), ("answered", [IP], 93))
 
     def test_servfail_without_answers_is_distinct_from_unexpected_reply(self):
         name = f"b.{ZONE}."
