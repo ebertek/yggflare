@@ -71,9 +71,15 @@ Save `config/static-hosts.json`:
 }
 ```
 
-The inventory accepts 1–256 active hosts. Addresses must fall within the configured
-device range, outside the Docker range and outside each /27 allocation's
-network/broadcast addresses.
+The inventory accepts 1–256 active hosts. Primary addresses must be in the
+configured device range and outside the Docker range. The LAN network and
+broadcast addresses are reserved, along with the Docker range boundaries
+for companion addresses.
+
+`YGGFLARE_STATIC_IPV4_RESERVED_BLOCK_PREFIX` reserves the first and last
+address of each bookkeeping block. It defaults to `27`, accepts prefix
+lengths from `1` to `30`, and accepts `none` to use only the actual network
+boundaries. Web grouping has its own setting and carries no address restrictions.
 
 Optional fields include `observed_macs`, `additional_ipv4`, `interface_macs`,
 `serial_number` and `purchase_date`. See the
@@ -127,20 +133,22 @@ automatic apply. See [Cloudflare](cloudflare.md) for the quota and write rules.
 
 ### Application
 
-| Variable                               | Default     | Purpose                   |
-| -------------------------------------- | ----------- | ------------------------- |
-| `YGGFLARE_LOG_FORMAT`                  | `text`      | Text or JSON logs         |
-| `YGGFLARE_METRICS_ENABLED`             | `false`     | Prometheus metrics        |
-| `YGGFLARE_NETWORK_ALERT_CONFIRM_SCANS` | `2`         | Confirmation scans (1–10) |
-| `YGGFLARE_VERSION`                     | `main`      | Image tag                 |
-| `YGGFLARE_WATCH_COMPOSE`               | `true`      | Watch Compose             |
-| `YGGFLARE_WATCH_COOLDOWN_SECONDS`      | `60`        | Minimum reactive interval |
-| `YGGFLARE_WATCH_DEBOUNCE_SECONDS`      | `20`        | Wait for writes to settle |
-| `YGGFLARE_WATCH_DOCKER`                | `true`      | Watch Docker topology     |
-| `YGGFLARE_WATCH_POLL_SECONDS`          | `15`        | Compose polling interval  |
-| `YGGFLARE_WEB_BIND`                    | `127.0.0.1` | HTTP bind address         |
-| `YGGFLARE_WEB_ENABLED`                 | `false`     | Web UI                    |
-| `YGGFLARE_WEB_PORT`                    | `8787`      | HTTP port                 |
+| Variable                                     | Default     | Purpose                                           |
+| -------------------------------------------- | ----------- | ------------------------------------------------- |
+| `YGGFLARE_LOG_FORMAT`                        | `text`      | Text or JSON logs                                 |
+| `YGGFLARE_METRICS_ENABLED`                   | `false`     | Prometheus metrics                                |
+| `YGGFLARE_NETWORK_ALERT_CONFIRM_SCANS`       | `2`         | Confirmation scans (1–10)                         |
+| `YGGFLARE_STATIC_IPV4_RESERVED_BLOCK_PREFIX` | `27`        | Static inventory block-edge reservation or `none` |
+| `YGGFLARE_VERSION`                           | `main`      | Image tag                                         |
+| `YGGFLARE_WATCH_COMPOSE`                     | `true`      | Watch Compose                                     |
+| `YGGFLARE_WATCH_COOLDOWN_SECONDS`            | `60`        | Minimum reactive interval                         |
+| `YGGFLARE_WATCH_DEBOUNCE_SECONDS`            | `20`        | Wait for writes to settle                         |
+| `YGGFLARE_WATCH_DOCKER`                      | `true`      | Watch Docker topology                             |
+| `YGGFLARE_WATCH_POLL_SECONDS`                | `15`        | Compose polling interval                          |
+| `YGGFLARE_WEB_BIND`                          | `127.0.0.1` | HTTP bind address                                 |
+| `YGGFLARE_WEB_ENABLED`                       | `false`     | Web UI                                            |
+| `YGGFLARE_WEB_IPV4_GROUP_PREFIX`             | `27`        | IPv4 inventory display grouping (0–32)            |
+| `YGGFLARE_WEB_PORT`                          | `8787`      | HTTP port                                         |
 
 For every application setting (`YGGFLARE_*` and `CLOUDFLARE_*`), an explicitly
 empty string is equivalent to an unset variable. Optional settings use their

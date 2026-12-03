@@ -4,9 +4,11 @@
 # pylint: disable=duplicate-code
 
 import json
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from cloudflare_static_dns import (
     compare_static_dns,
@@ -375,6 +377,42 @@ class InventoryTests(unittest.TestCase):  # pylint: disable=too-many-public-meth
                     self.load(inventory([{"hostname": HOST, "ipv4": address}])),
                     {HOST: address},
                 )
+
+    def test_subdivision_reservations_are_independent_of_real_network_edges(self):
+        setting = "YGGFLARE_STATIC_IPV4_RESERVED_BLOCK_PREFIX"
+        row = {"hostname": HOST, "ipv4": "10.4.20.32"}
+        with patch.dict(os.environ, {setting: "none"}):
+            self.assertEqual(self.load(inventory([row])), {HOST: row["ipv4"]})
+            self.assertEqual(
+                self.load(inventory([{**row, "ipv4": "10.4.20.255"}])),
+                {HOST: "10.4.20.255"},
+            )
+            self.assertEqual(
+                self.load(inventory([{**row, "additional_ipv4": ["10.4.21.31"]}])),
+                {HOST: row["ipv4"]},
+            )
+            for entry in (
+                {**row, "ipv4": "10.4.20.0"},
+                {**row, "ipv4": "10.4.21.32"},
+                {**row, "additional_ipv4": ["10.4.21.0"]},
+                {**row, "additional_ipv4": ["10.4.21.255"]},
+            ):
+                with self.subTest(entry=entry), self.assertRaises(ValueError):
+                    self.load(inventory([entry]))
+        with patch.dict(os.environ, {setting: "28"}):
+            with self.assertRaises(ValueError):
+                self.load(inventory([row]))
+            self.assertEqual(
+                self.load(inventory([{**row, "ipv4": "10.4.20.30"}])),
+                {HOST: "10.4.20.30"},
+            )
+        for value in ("", "off", "31"):
+            with (
+                self.subTest(value=value),
+                patch.dict(os.environ, {setting: value}),
+                self.assertRaises(ValueError),
+            ):
+                self.load(inventory([row]))
 
     def test_invalid_json_rejected(self):
         """Do not continue the audit with an unreadable source."""
