@@ -103,6 +103,13 @@ production acceptance are distinct. Never move a published version tag.
   journal separately, and require a fresh GET proving the flag changed
   with other known settings unchanged. Preserve both journals and never
   replay or automate enablement through this pilot.
+  A separate manually approved migration enablement stage may enable the
+  two client DNS fields on one exact eligible automatically owned policy
+  candidate after both pilots. Bind fresh preflight evidence to a distinct
+  approval, hold the writer lock, journal intent and acknowledgement, and
+  verify expected client settings, ownership, policy and A/PTR. Retain the
+  policy and journal; do not delete, replay or schedule migration writes.
+  Overlapping DNS answers do not prove independent client DNS.
 - The guarded writer creates or manually repairs approved IPv4 A policies using the
   mounted UniFi secret. Revalidate exact fingerprints, declarations,
   Cloudflare, gateway replies and policy list before writing.

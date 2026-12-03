@@ -1,13 +1,19 @@
 """Migration preflight binds evidence and protects non-automatic policies."""
 
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import cli
+from traefik_inventory import read
 from unifi_client_dns_migration import (
+    MIGRATION_ENABLE_STATE,
     MigrationError,
+    enable_preview,
     migration_report,
+    run_enable,
     verified_pilots,
 )
 from unifi_reconcile_plan import policy_fingerprint
@@ -42,6 +48,7 @@ class MigrationTests(unittest.TestCase):
         self.live = SimpleNamespace(
             comparison={},
             config=("192.168.10.1",),
+            site=ID,
             target="target",
             inputs="inputs",
             policies_id=policy_fingerprint(self.policies),
@@ -99,13 +106,17 @@ class MigrationTests(unittest.TestCase):
 
     def test_protected_and_pending_policies(self):
         self.ledger["owned"][0]["manual"] = True
-        with self.assertRaises(MigrationError):
+        with self.assertRaisesRegex(MigrationError, "Manual or legacy"):
             self.report()
         self.ledger["owned"][0]["manual"] = False
         self.ledger["owned"][0]["legacy"] = "a" * 64
         with self.assertRaises(MigrationError):
             self.report()
         del self.ledger["owned"][0]["legacy"]
+        owned = self.ledger["owned"].pop()
+        with self.assertRaisesRegex(MigrationError, "unmanaged policy protected"):
+            self.report()
+        self.ledger["owned"].append(owned)
         self.ledger["pending"] = {}
         with self.assertRaises(MigrationError):
             self.report()
@@ -191,3 +202,100 @@ class MigrationTests(unittest.TestCase):
                 ],
                 check=False,
             )
+
+    def context(self):
+        return self.live, self.report(), ID, "declaration", self.ledger
+
+    def test_enablement_keeps_policy_and_journals(self):
+        before = self.context()
+        after_report = {
+            **before[1],
+            "before_settings_digest": before[1]["expected_settings_digest"],
+        }
+        after = self.live, after_report, ID, "declaration", self.ledger
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp)
+            with (
+                patch(
+                    "unifi_client_dns_migration.load_context", return_value=before
+                ) as load,
+                patch(
+                    "unifi_client_dns_migration.getenv",
+                    return_value="/run/secrets/unifi_api_key",
+                ),
+                patch(
+                    "unifi_client_dns_migration.get_client_configurations",
+                    return_value=self.configurations,
+                ),
+                patch("unifi_client_dns_migration.put_same_value") as put,
+            ):
+                plan = enable_preview(data, NAME)[1]
+                self.assertNotEqual(plan["fingerprint"], before[1]["fingerprint"])
+                self.assertEqual(
+                    plan["payload"],
+                    {"local_dns_record": NAME, "local_dns_record_enabled": True},
+                )
+
+                def acknowledge(*_args):
+                    self.assertEqual(
+                        read(data / MIGRATION_ENABLE_STATE)["stage"], "intent"
+                    )
+                    return "full"
+
+                put.side_effect = acknowledge
+                load.side_effect = [before, after]
+                result = run_enable(data, NAME, plan["fingerprint"])
+                self.assertIn("owned policy retained", result)
+                self.assertEqual(
+                    read(data / MIGRATION_ENABLE_STATE)["stage"],
+                    "enabled_policy_retained",
+                )
+                put.assert_called_once()
+                with self.assertRaises(MigrationError):
+                    enable_preview(data, NAME)
+
+    def test_stale_approval_does_not_write(self):
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp)
+            with (
+                patch(
+                    "unifi_client_dns_migration.load_context",
+                    return_value=self.context(),
+                ),
+                patch(
+                    "unifi_client_dns_migration.getenv",
+                    return_value="/run/secrets/unifi_api_key",
+                ),
+                patch("unifi_client_dns_migration.put_same_value") as put,
+            ):
+                with self.assertRaises(MigrationError):
+                    run_enable(data, NAME, "0" * 64)
+                self.assertFalse((data / MIGRATION_ENABLE_STATE).exists())
+                put.assert_not_called()
+
+    def test_unknown_outcome_blocks_replay(self):
+        before = self.context()
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp)
+            with (
+                patch("unifi_client_dns_migration.load_context", return_value=before),
+                patch(
+                    "unifi_client_dns_migration.getenv",
+                    return_value="/run/secrets/unifi_api_key",
+                ),
+                patch(
+                    "unifi_client_dns_migration.get_client_configurations",
+                    return_value=self.configurations,
+                ),
+                patch(
+                    "unifi_client_dns_migration.put_same_value",
+                    side_effect=OSError("unknown"),
+                ) as put,
+            ):
+                approval = enable_preview(data, NAME)[1]["fingerprint"]
+                with self.assertRaises(OSError):
+                    run_enable(data, NAME, approval)
+                self.assertEqual(read(data / MIGRATION_ENABLE_STATE)["stage"], "intent")
+                with self.assertRaises(MigrationError):
+                    run_enable(data, NAME, approval)
+                put.assert_called_once()
