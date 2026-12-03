@@ -46,6 +46,7 @@ def main(argv=None):
             "reconcile-plan",
             "canonical-review",
             "cloudflare-cutover-review",
+            "declaration-source-review",
             "client-dns-review",
             "hybrid-dns-plan",
             "client-dns-migration-plan",
@@ -368,13 +369,29 @@ def main(argv=None):
         if args.json:
             command.append("--json")
         return subprocess.run(command, check=False).returncode
-    if args.component == "unifi" and args.operation == "cloudflare-cutover-review":
-        if not args.argument or args.approval or args.max_operations or args.details:
-            parser.error("unifi cloudflare-cutover-review requires HOSTNAME [--json]")
+    if args.component == "unifi" and args.operation in {
+        "cloudflare-cutover-review",
+        "declaration-source-review",
+    }:
+        coverage = args.operation == "declaration-source-review"
+        if (
+            coverage == bool(args.argument)
+            or args.approval
+            or args.max_operations
+            or args.details
+        ):
+            parser.error(
+                "unifi declaration-source-review accepts only --json"
+                if coverage
+                else "unifi cloudflare-cutover-review requires HOSTNAME [--json]"
+            )
         command = [sys.executable, "/app/unifi_cloudflare_cutover.py"]
         if args.json:
             command.append("--json")
-        command.extend(("--", args.argument))
+        if coverage:
+            command.append("--declarations")
+        else:
+            command.extend(("--", args.argument))
         return subprocess.run(command, check=False).returncode
     if args.component == "unifi" and args.operation in {"plan", "reconcile-plan"}:
         if (
