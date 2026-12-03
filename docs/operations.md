@@ -7,6 +7,7 @@
 | Cloudflare audit and optional reconciliation | Startup, relevant changes, and every six hours |
 | Network scan                                 | Daily at 05:15 UTC                             |
 | Backup                                       | Daily at 04:00 UTC; keep 14 snapshots          |
+| Off-host backup replica (opt-in)             | After the daily backup; retry after 15 minutes |
 
 Watchers trigger Cloudflare audits, not LAN scans. Optional integrations
 refresh every five minutes; UniFi automatic creation is separately opt-in.
@@ -39,6 +40,29 @@ structured output. `network run` saves observations and may send alerts.
 Backups may contain **plaintext credentials**. Restrict access and retain an off-host
 copy. `verify` checks an archive without extracting it; `restore-test` extracts into
 isolated temporary storage without replacing live data.
+
+### Automatic off-host replication
+
+Mount a dedicated directory from an independent encrypted backup filesystem
+at `/backup/offsite` and set `YGGFLARE_BACKUP_REPLICA_ENABLED=true`. The
+directory must be on a different filesystem from `/backup`, owned by the
+container user, and inaccessible to group and other users. Configure storage
+authentication, secure transport, snapshots and retention on the backup
+host. The replica job never prunes or replaces destination archives. The
+filesystem must support hard links and file and directory synchronization.
+
+The job validates each daily archive, publishes it atomically, retrieves a
+separate copy, compares SHA-256 digests and performs an isolated restore under
+`/tmp`. Allow temporary space for two compressed copies and extracted files.
+Review the `backup_replica` evidence in `system jobs --json` for last
+success and failed attempts. A successful job verifies retrieval from the
+configured mount. Confirm the host backing that mount independently.
+
+Run the same check explicitly after configuring the mount:
+
+```sh
+docker exec yggflare yggflare backup replicate yggflare-20260101T040000Z.tar.gz
+```
 
 ## Deployment acceptance
 

@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from backup_replica import JOB as BACKUP_REPLICA_JOB
 from yggflare_env import getenv
 
 UNIFI_IPV6_JOB = "unifi_ipv6"
@@ -18,6 +19,7 @@ JOBS = (
     "cloudflare_view",
     "network_scan",
     "backup",
+    BACKUP_REPLICA_JOB,
     "traefik",
     "komodo",
     "kuma",
