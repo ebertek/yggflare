@@ -29,13 +29,10 @@ from unifi_client_dns_pilot import (
     settings_digest,
 )
 from unifi_hybrid_dns import ownership
+from unifi_hybrid_status import ACKNOWLEDGEMENTS, MIGRATION_ENABLE_STATE
 from unifi_inventory import mac
 from unifi_reconcile_plan import fingerprint, load_live, policy_fingerprint
 from yggflare_env import getenv
-
-
-MIGRATION_ENABLE_STATE = "unifi-client-dns-migration-enable.json"
-ACKNOWLEDGEMENTS = ("full", "partial", "empty")
 
 
 class MigrationError(ValueError):

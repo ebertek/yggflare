@@ -20,6 +20,8 @@ from integration_inventory import saved as saved_integration
 from job_status import DNS_VERIFICATION_PENDING, JOBS, read_jobs
 from probe_inventory import saved as saved_probes
 from traefik_inventory import saved as saved_traefik
+from unifi_hybrid_status import BACKENDS, CAPACITY, CLIENT_COUNTS
+from unifi_hybrid_status import saved as saved_unifi_hybrid
 from unifi_inventory import uplink_counts
 
 MAX_BYTES = 4 * 1024 * 1024
@@ -640,6 +642,77 @@ def render(config, data, now=None):
                     f"yggflare_probe_{status}",
                     "Saved independent checks reporting this outcome",
                     sum(row.get("status") == status for row in probes["items"]),
+                )
+            )
+    hybrid = saved_unifi_hybrid(Path(data), now=now)
+    assessment = hybrid["assessment"]
+    values.extend(
+        [
+            (
+                "yggflare_unifi_hybrid_assessment_available",
+                "A valid saved hybrid DNS assessment is available",
+                assessment["available"],
+            ),
+            (
+                "yggflare_unifi_hybrid_assessment_fresh",
+                "The saved hybrid DNS assessment began within the freshness window",
+                assessment["fresh"],
+            ),
+            (
+                "yggflare_unifi_hybrid_assessment_start_timestamp_seconds",
+                "Start of the last valid saved hybrid DNS assessment",
+                assessment.get("started_at"),
+            ),
+        ]
+    )
+    if assessment["available"]:
+        for field, keys, prefix, help_text in (
+            (
+                "backend_counts",
+                BACKENDS,
+                "backend_",
+                "Saved DNS backend assessment count",
+            ),
+            (
+                "capacity",
+                CAPACITY,
+                "",
+                "Saved count; potential savings do not measure quota",
+            ),
+            (
+                "client_configuration_counts",
+                CLIENT_COUNTS,
+                "client_configuration_",
+                "Saved count of visible UniFi client configurations",
+            ),
+        ):
+            for key in keys:
+                values.append(
+                    (
+                        f"yggflare_unifi_hybrid_{prefix}{key}",
+                        help_text,
+                        assessment[field][key],
+                    )
+                )
+    enablement = hybrid["migration_enablement"]
+    values.append(
+        (
+            "yggflare_unifi_migration_enablement_status_available",
+            "Migration enablement journal status is known",
+            enablement != "unavailable",
+        )
+    )
+    if enablement != "unavailable":
+        for state in (
+            "operator_review",
+            "pending_verification",
+            "enabled_policy_retained",
+        ):
+            values.append(
+                (
+                    f"yggflare_unifi_migration_enablement_{state}",
+                    "Saved state of the one-shot migration enablement",
+                    state == enablement,
                 )
             )
     from service_retirement_view import saved as saved_retirement

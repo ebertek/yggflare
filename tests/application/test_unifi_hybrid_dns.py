@@ -1,10 +1,16 @@
 """Hybrid DNS preferences must not authorize policy migration or deletion."""
 
+import io
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 import cli
+import unifi_hybrid_dns
 from unifi_hybrid_dns import assess
+from unifi_hybrid_status import HYBRID_SUMMARY, saved
 
 NAME = "device.example.net"
 IP = "192.168.10.8"
@@ -46,7 +52,11 @@ class HybridDNSTests(unittest.TestCase):
         }
         self.clients = {
             "rows": [self.client],
-            "client_configuration_counts": {"records": 1},
+            "client_configuration_counts": {
+                "records": 1,
+                "fixed_ip": 1,
+                "local_dns_enabled": 0,
+            },
         }
         self.policies = [POLICY.copy()]
         self.ledger = {
@@ -153,6 +163,38 @@ class HybridDNSTests(unittest.TestCase):
         self.targets.add((NAME, IP))
         self.client["decision"] = "client_dns_name_conflict"
         self.assert_choice("review", "client_evidence_conflict")
+
+    def test_planner_preserves_client_review_details(self):
+        self.client.update(
+            decision="dns_or_alias_review", reason="unresolved_canonical_name"
+        )
+        self.assert_choice("policy_engine", "existing_policy")
+        self.assertEqual(
+            self.report()["rows"][0]["client_review_reason"],
+            "unresolved_canonical_name",
+        )
+
+    def test_command_saves_aggregate_and_failed_refresh_preserves_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp)
+            with (
+                patch.object(unifi_hybrid_dns, "Path", return_value=data),
+                patch.object(
+                    unifi_hybrid_dns, "run", return_value=self.report()
+                ) as run,
+                patch("unifi_hybrid_dns.time.time", return_value=2000),
+                patch("sys.argv", ["unifi_hybrid_dns", "--json"]),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(unifi_hybrid_dns.main(), 0)
+                run.side_effect = ValueError("unavailable")
+                self.assertEqual(unifi_hybrid_dns.main(), 2)
+            summary = saved(data, now=2001)["assessment"]
+            self.assertTrue(summary["fresh"])
+            self.assertEqual(summary["backend_counts"]["client_dns"], 1)
+            self.assertEqual(summary["backend_counts"]["review"], 0)
+            self.assertNotIn(NAME, (data / HYBRID_SUMMARY).read_text())
 
     def test_cli_dispatch(self):
         with patch.object(cli.subprocess, "run") as process:

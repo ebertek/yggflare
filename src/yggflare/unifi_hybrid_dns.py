@@ -5,6 +5,7 @@ import http.client
 import json
 import signal
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from unifi_apply import (
     policy_matches,
 )
 from unifi_client_dns import configuration_index, review
+from unifi_hybrid_status import save_assessment
 from unifi_reconcile_plan import load_live, policy_fingerprint, preview
 
 MATCHED = {"matched"}
@@ -171,6 +173,7 @@ def assess(
                 "policy_ownership": owner,
                 "policy_preview": policy_preview.get("status"),
                 "client_decision": client["decision"] if client else None,
+                "client_review_reason": client.get("reason") if client else None,
                 "reservation": client["reservation"] if client else None,
                 "client_dns": client["client_dns"] if client else None,
                 "connected_identity": client["connected_identity"] if client else None,
@@ -275,7 +278,9 @@ def main():
     args = parser.parse_args()
     signal.alarm(120)
     try:
+        started_at = int(time.time())
         report = run()
+        save_assessment(Path("/data"), report, started_at)
         if args.json:
             print(json.dumps(report, indent=2, sort_keys=True))
         else:
@@ -283,9 +288,11 @@ def main():
             print(json.dumps(report["counts"], sort_keys=True))
             print(json.dumps(report["capacity"], sort_keys=True))
             for row in report["rows"]:
+                detail = row["client_review_reason"]
                 print(
                     f"{row['hostname']} {row['address'] or '-'}: "
                     f"{row['backend']}; {row['reason']}"
+                    + (f"; {detail}" if detail else "")
                 )
             print(report["caveat"])
         return 0

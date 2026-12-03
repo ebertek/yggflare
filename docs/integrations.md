@@ -154,9 +154,17 @@ with a connected, uniquely declared client, matching reservation and
 A/PTR, and no pending policy operation. Manual, legacy and unmanaged
 policies are protected. A matching reply does not identify its source.
 Potential savings are not permission to delete or proof of quota behavior.
-The existing scheduler and write commands are unchanged. No fingerprint
-or executable operations are emitted; future migration requires a separate
-guarded workflow and post-removal verification.
+Each successful explicit assessment saves aggregate counts. Read the
+same saved evidence with `unifi status --json`, the Web UI **UniFi**
+status, or MCP `get_unifi_status`. The assessment is fresh for 15 minutes
+from collection start. A failed assessment leaves the previous counts
+and timestamp intact. Prometheus exposes aggregate counts with
+availability and freshness gauges and omits counts when evidence is unavailable.
+
+The UniFi status also shows the current migration enablement journal
+state independently of the assessment timestamp. An acknowledged PUT
+can await readback, an unresolved intent requires operator review, and
+verified enablement retains the existing policy.
 
 ## Client DNS migration preflight
 
