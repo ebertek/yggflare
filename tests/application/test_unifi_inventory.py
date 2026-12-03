@@ -17,6 +17,14 @@ import metrics
 import web
 from integration_inventory import refresh, saved, scheduled
 from mcp_server import InventoryTools, QueryError, enabled_tools
+from unifi_hybrid_status import (
+    HYBRID_SUMMARY,
+    MIGRATION_ENABLE_STATE,
+    save_assessment,
+)
+from unifi_hybrid_status import (
+    saved as saved_hybrid,
+)
 
 ENV = {
     "YGGFLARE_LAN_CIDR": "192.168.12.0/24",
@@ -153,6 +161,88 @@ class UniFiInventoryTests(unittest.TestCase):
         self.assertNotIn(
             "list_unifi_devices",
             enabled_tools({"YGGFLARE_MCP_TOOL_GROUPS": "inventory"}),
+        )
+
+    def test_hybrid_status_parity_without_live_reads(self):
+        started = int(datetime.now().timestamp())
+        save_assessment(
+            self.root,
+            {
+                "counts": {"client_dns": 2, "policy_engine": 4},
+                "capacity": {
+                    "live_policies": 4,
+                    "owned_policies": 3,
+                    "potential_policy_savings": 1,
+                },
+                "client_configuration_counts": {
+                    "records": 10,
+                    "fixed_ip": 3,
+                    "local_dns_enabled": 2,
+                },
+                "pending_policy_operation": False,
+            },
+            started,
+        )
+        journal = self.root / MIGRATION_ENABLE_STATE
+        state = {
+            key: "a" * 64
+            for key in (
+                "target",
+                "fingerprint",
+                "preflight_fingerprint",
+                "pilot_fingerprint",
+                "policy_digest",
+                "before_settings_digest",
+                "expected_settings_digest",
+                "declaration_digest",
+                "verification_binding",
+            )
+        }
+        state.update(
+            version=1, hostname="private.example", status="pending", stage="intent"
+        )
+        for expected, fields in (
+            ("operator_review", {}),
+            (
+                "pending_verification",
+                {"stage": "acknowledged", "acknowledgement": "full"},
+            ),
+            (
+                "enabled_policy_retained",
+                {"status": "verified", "stage": "enabled_policy_retained"},
+            ),
+        ):
+            state.update(fields)
+            journal.write_text(json.dumps(state))
+            summary = saved_hybrid(self.root)
+            self.assertEqual(summary["migration_enablement"], expected)
+            self.assertTrue(summary["assessment"]["fresh"])
+            sample = metrics.render(self.root, self.root, now=started + 901).decode()
+            self.assertIn("yggflare_unifi_hybrid_assessment_fresh 0", sample)
+            self.assertIn("yggflare_unifi_hybrid_backend_client_dns 2", sample)
+            self.assertIn(f"yggflare_unifi_migration_enablement_{expected} 1", sample)
+            self.assertNotIn("private.example", sample)
+        with (
+            patch("unifi_hybrid_status.saved", return_value=summary),
+            patch(
+                "unifi_api.get_page", side_effect=AssertionError("unexpected live read")
+            ),
+        ):
+            self.assertEqual(InventoryTools().get_unifi_status()["hybrid_dns"], summary)
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(cli.main(["unifi", "status", "--json"]), 0)
+            self.assertEqual(json.loads(output.getvalue())["hybrid_dns"], summary)
+            html = web.render("unifi", {}, {"view": ["status"]})
+            self.assertIn("enabled_policy_retained", html)
+            self.assertNotIn("private.example", html)
+        journal.write_text("{}")
+        self.assertEqual(saved_hybrid(self.root)["migration_enablement"], "unavailable")
+        (self.root / HYBRID_SUMMARY).write_text("{}")
+        sample = metrics.render(self.root, self.root).decode()
+        self.assertIn("yggflare_unifi_hybrid_assessment_available 0", sample)
+        self.assertNotIn("yggflare_unifi_hybrid_backend_client_dns ", sample)
+        self.assertNotIn(
+            "yggflare_unifi_migration_enablement_pending_verification ", sample
         )
 
     def test_status_parity_for_fresh_stale_and_unavailable_snapshots(self):

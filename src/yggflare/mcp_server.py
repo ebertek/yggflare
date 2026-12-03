@@ -2391,8 +2391,10 @@ class InventoryTools:
         }
 
     def get_unifi_status(self) -> dict[str, Any]:
-        """Read saved UniFi collection status and visible resource counts."""
-        return self._integration_status("unifi")
+        """Read saved UniFi collection status, resource counts and hybrid DNS evidence."""
+        from unifi_hybrid_status import saved
+
+        return {**self._integration_status("unifi"), "hybrid_dns": saved(Path("/data"))}
 
     def list_unifi_devices(
         self, query: str = "", offset: int = 0, limit: int = 25, snapshot_id: str = ""
