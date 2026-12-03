@@ -12,7 +12,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import wraps
 from pathlib import Path
-from typing import Any, Required, TypedDict
+from typing import Any, Literal, NotRequired, Required, TypedDict
 
 from evidence_summary import (
     cloudflare_snapshot_status,
@@ -199,6 +199,7 @@ class ConfiguredProbeCheck(TypedDict):
     address: str
     port: int
     scheme: str
+    target_source: NotRequired[Literal["static_inventory"]]
     check: str
     http_method: str | None
     expected_http_status_configured: bool | None
@@ -359,6 +360,7 @@ class ProbeRow(TypedDict, total=False):
     address: str
     port: int
     scheme: str
+    target_source: Literal["static_inventory"]
     check: str
     status: str
     elapsed_ms: float

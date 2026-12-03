@@ -251,7 +251,11 @@ def _load_inventory(path, required=False):
         if required:
             raise ValueError(f"Required static DNS inventory is absent: {path}")
         return None, {}, []
-    data = json.loads(path.read_text(encoding="utf-8"))
+    return validate_inventory_document(json.loads(path.read_text(encoding="utf-8")))
+
+
+def validate_inventory_document(data):
+    """Validate an already read private inventory with the normal allocation rules."""
     if not isinstance(data, dict) or set(data) != {"version", "hosts"}:
         raise ValueError("Static DNS inventory requires version and hosts")
     if (

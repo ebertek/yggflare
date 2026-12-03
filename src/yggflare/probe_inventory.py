@@ -13,6 +13,7 @@ import ssl
 import stat
 import sys
 import time
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -22,6 +23,8 @@ from yggflare_env import env_get, env_required
 
 INTERVAL = 300
 MAX_TARGETS = 16
+MAX_CONFIG_BYTES = 64 * 1024
+MAX_INVENTORY_BYTES = 1024 * 1024
 CONFIG_MOUNT = Path("/yggflare-probes.json")
 CHECKS = ("dns", "tcp", "tls", "http")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
@@ -31,6 +34,7 @@ FIELDS = (
     "address",
     "port",
     "scheme",
+    "target_source",
     "check",
     "status",
     "elapsed_ms",
@@ -45,6 +49,39 @@ FIELDS = (
 )
 
 
+def read_configuration(path, limit, *, mounted=False, restricted=False):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+            raise ValueError("Invalid private probe configuration")
+        if (mounted or restricted) and info.st_mode & 0o022:
+            raise ValueError("Probe declarations must not be group/world writable")
+        if mounted and not os.fstatvfs(handle.fileno()).f_flag & os.ST_RDONLY:
+            raise ValueError("Probe Docker config mount must be read-only")
+        payload = handle.read(limit + 1)
+    if len(payload) > limit:
+        raise ValueError("Probe configuration exceeds size limit")
+    return json.loads(payload)
+
+
+def inventory_addresses(config_dir):
+    from cloudflare_static_dns import validate_inventory_document
+
+    document = read_configuration(
+        config_dir / "static-hosts.json", MAX_INVENTORY_BYTES, restricted=True
+    )
+    _, companions, entries = validate_inventory_document(document)
+    uses = Counter(entry["ipv4"] for entry in entries)
+    for addresses in companions.values():
+        uses.update(addresses)
+    return {
+        entry["hostname"]: (entry["ipv4"], entry.get("ports", []))
+        for entry in entries
+        if entry.get("retired") is not True and uses[entry["ipv4"]] == 1
+    }
+
+
 def settings(config_dir, env):
     enabled = env_get(env, "YGGFLARE_PROBES_ENABLED", "false")
     if enabled == "false":
@@ -54,23 +91,16 @@ def settings(config_dir, env):
     selected = env_get(env, "YGGFLARE_PROBES_CONFIG_FILE", "")
     if selected and selected != "/yggflare-probes.json":
         raise ValueError("Probe configuration requires its fixed Docker config path")
+    permit_inventory = env_get(env, "YGGFLARE_PROBES_INVENTORY_TARGETS", "false")
+    if permit_inventory not in {"true", "false"}:
+        raise ValueError("Invalid inventory probe enable setting")
     path = CONFIG_MOUNT if selected else config_dir / "probes.json"
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as handle:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 64 * 1024:
-            raise ValueError("Invalid private probe configuration")
-        if selected and (
-            info.st_mode & 0o022
-            or not os.fstatvfs(handle.fileno()).f_flag & os.ST_RDONLY
-        ):
-            raise ValueError(
-                "Probe Docker config must be read-only and not group/world writable"
-            )
-        payload = handle.read(64 * 1024 + 1)
-    if len(payload) > 64 * 1024:
-        raise ValueError("Probe configuration exceeds size limit")
-    document = json.loads(payload)
+    document = read_configuration(
+        path,
+        MAX_CONFIG_BYTES,
+        mounted=bool(selected),
+        restricted=permit_inventory == "true",
+    )
     lan = ipaddress.ip_network(env_required(env, "YGGFLARE_LAN_CIDR"))
     ipv6 = [
         ipaddress.ip_network(value.strip())
@@ -82,6 +112,7 @@ def settings(config_dir, env):
     targets = document.get("targets")
     if not isinstance(targets, list) or not 0 < len(targets) <= MAX_TARGETS:
         raise ValueError("Invalid probe target count")
+    inventory = None
     rows, seen = [], set()
     for target in targets:
         if not isinstance(target, dict) or set(target) - {
@@ -102,7 +133,26 @@ def settings(config_dir, env):
         seen.add(name)
         if not isinstance(hostname, str) or not NAME.fullmatch(hostname):
             raise ValueError("Invalid probe hostname")
-        address = ipaddress.ip_address(target["address"])
+        port = target.get("port")
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError("Invalid probe port")
+        derived = "address" not in target
+        if derived:
+            if permit_inventory != "true":
+                raise ValueError("Inventory-derived probe targets require opt-in")
+            if inventory is None:
+                inventory = inventory_addresses(config_dir)
+            entry = inventory.get(hostname)
+            if entry is None or not any(
+                item["port"] == port and item.get("protocol") == "tcp"
+                for item in entry[1]
+            ):
+                raise ValueError(
+                    "Inventory probe requires unique active host and TCP port"
+                )
+            address = ipaddress.IPv4Address(entry[0])
+        else:
+            address = ipaddress.ip_address(target["address"])
         if (
             not (
                 address.is_loopback
@@ -115,9 +165,6 @@ def settings(config_dir, env):
             or "%" in str(address)
         ):
             raise ValueError("Probe address outside configured scope")
-        port = target.get("port")
-        if type(port) is not int or not 1 <= port <= 65535:
-            raise ValueError("Invalid probe port")
         checks = target.get("checks")
         if (
             not isinstance(checks, list)
@@ -154,10 +201,32 @@ def settings(config_dir, env):
                 "scheme": scheme,
                 "checks": checks,
                 "expected_statuses": statuses,
+                **({"target_source": "static_inventory"} if derived else {}),
                 **({"http_method": method} if method != "HEAD" else {}),
             }
         )
-    return rows
+    return deduplicate_targets(rows)
+
+
+def deduplicate_targets(rows):
+    """Keep manual probes and reject competing generated endpoints."""
+
+    def endpoint(row):
+        return row["hostname"].lower(), row["address"], row["port"], row["scheme"]
+
+    manual = {endpoint(row) for row in rows if "target_source" not in row}
+    generated = set()
+    result = []
+    for row in rows:
+        if "target_source" in row:
+            key = endpoint(row)
+            if key in manual:
+                continue
+            if key in generated:
+                raise ValueError("Duplicate inventory probe endpoint")
+            generated.add(key)
+        result.append(row)
+    return result
 
 
 def fingerprint(targets):
@@ -180,6 +249,8 @@ def probe(target, check):
     row = {
         key: target[key] for key in ("target", "hostname", "address", "port", "scheme")
     }
+    if "target_source" in target:
+        row["target_source"] = target["target_source"]
     row.update(check=check, observed_at=timestamp())
     started = time.monotonic()
     try:
@@ -310,6 +381,11 @@ def saved(data, config=Path("/config"), env=None):
                     for key in ("target", "hostname", "address", "port", "scheme")
                 },
                 "check": check,
+                **(
+                    {"target_source": target["target_source"]}
+                    if "target_source" in target
+                    else {}
+                ),
                 "http_method": (
                     target.get("http_method", "HEAD") if check == "http" else None
                 ),
@@ -348,12 +424,17 @@ def saved(data, config=Path("/config"), env=None):
     # Partial, duplicate and foreign check identities are not a complete snapshot.
     if available:
         try:
-            identities = [check_identity(row) for row in rows]
+            identities = [
+                (check_identity(row), row.get("target_source")) for row in rows
+            ]
             available = (
                 len(identities) == len(configured_checks)
                 and len(set(identities)) == len(identities)
                 and set(identities)
-                == {check_identity(row) for row in configured_checks}
+                == {
+                    (check_identity(row), row.get("target_source"))
+                    for row in configured_checks
+                }
             )
         except TypeError:
             available = False

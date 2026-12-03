@@ -951,6 +951,7 @@ class MCPRegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(ProbeRow.__annotations__), set(probe_fields))
         observed = {
             "target": "ingress",
+            "target_source": "static_inventory",
             "hostname": "demo.invalid",
             "address": "192.0.2.10",
             "port": 443,

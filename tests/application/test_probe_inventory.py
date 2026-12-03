@@ -35,6 +35,94 @@ class ProbeTests(unittest.TestCase):
             json.dumps({"version": 1, "targets": [target]})
         )
 
+    def declared_config(self, hosts, targets):
+        (self.root / "static-hosts.json").write_text(
+            json.dumps({"version": 1, "hosts": hosts})
+        )
+        (self.root / "probes.json").write_text(
+            json.dumps({"version": 1, "targets": targets})
+        )
+
+    def test_inventory_probe_reconciles_exact_changed_declaration(self):
+        env = {
+            **ENV,
+            "YGGFLARE_LAN_CIDR": "10.4.20.0/23",
+            "YGGFLARE_PROBES_INVENTORY_TARGETS": "true",
+        }
+        host = {
+            "hostname": "demo.ygg.nu",
+            "ipv4": "10.4.20.20",
+            "ports": [{"port": 443, "protocol": "tcp"}],
+        }
+        selected = {
+            "name": "inventory-demo",
+            "hostname": host["hostname"],
+            "port": 443,
+            "checks": ["tcp"],
+        }
+        self.declared_config([host], [selected])
+        with self.assertRaisesRegex(ValueError, "require opt-in"):
+            probes.settings(self.root, ENV)
+        with patch.object(probes.socket, "create_connection") as connect:
+            result = probes.refresh(self.root, self.root, env)
+            connect.assert_called_once_with(("10.4.20.20", 443), timeout=3)
+        self.assertEqual(result["items"][0]["target_source"], "static_inventory")
+        status = probes.saved(self.root, self.root, env)
+        self.assertTrue(status["available"])
+        self.assertEqual(status["configured_checks"][0]["address"], "10.4.20.20")
+        self.declared_config([{**host, "ipv4": "10.4.20.21"}], [selected])
+        self.assertFalse(probes.saved(self.root, self.root, env)["available"])
+        with patch.object(probes.socket, "create_connection") as connect:
+            probes.refresh(self.root, self.root, env)
+            connect.assert_called_once_with(("10.4.20.21", 443), timeout=3)
+
+    def test_inventory_probe_rejects_unproven_endpoints_and_preserves_manual(self):
+        env = {
+            **ENV,
+            "YGGFLARE_LAN_CIDR": "10.4.20.0/23",
+            "YGGFLARE_PROBES_INVENTORY_TARGETS": "true",
+        }
+        host = {
+            "hostname": "demo.ygg.nu",
+            "ipv4": "10.4.20.20",
+            "ports": [{"port": 443, "protocol": "tcp"}],
+            "aliases": ["alias.ygg.nu"],
+        }
+        target = {
+            "name": "inventory-demo",
+            "hostname": host["hostname"],
+            "port": 443,
+            "checks": ["tcp"],
+        }
+        other = {"hostname": "other.ygg.nu", "ipv4": "10.4.20.22"}
+        cases = (
+            ([host], [{**target, "hostname": "alias.ygg.nu"}]),
+            ([host], [{**target, "port": 444}]),
+            ([{**host, "retired": True}], [target]),
+            ([{**host, "ports": [{"port": 443, "protocol": "udp"}]}], [target]),
+            ([host, {**other, "ipv4": host["ipv4"]}], [target]),
+            ([host, {**other, "additional_ipv4": [host["ipv4"]]}], [target]),
+            ([host], [target, {**target, "name": "duplicate"}]),
+        )
+        for hosts, targets in cases:
+            with (
+                self.subTest(hosts=hosts, targets=targets),
+                self.assertRaises(ValueError),
+            ):
+                self.declared_config(hosts, targets)
+                probes.settings(self.root, env)
+        manual = {
+            **target,
+            "name": "manual",
+            "address": host["ipv4"],
+            "checks": ["tls"],
+        }
+        self.declared_config([host], [target, manual])
+        rows = probes.settings(self.root, env)
+        self.assertEqual([row["target"] for row in rows], ["manual"])
+        self.assertEqual(rows[0]["checks"], ["tls"])
+        self.assertNotIn("target_source", rows[0])
+
     def test_scope_and_fixed_configuration(self):
         self.assertIsNone(probes.settings(self.root, {}))
         self.config()
