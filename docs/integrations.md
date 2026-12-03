@@ -174,8 +174,28 @@ automatically owned policy with no metadata or exactly the documented
 operation. A disabled DNS name must be empty or already match the desired
 hostname. It binds the existing policy and client settings, expected enabled
 settings, declarations and ownership to an evidence fingerprint. It does
-not expose client IDs, MAC addresses or unrelated settings. No apply command
-exists; this fingerprint does not authorize any mutation.
+not expose client IDs, MAC addresses or unrelated settings. This evidence
+fingerprint does not authorize any mutation.
+
+## Client DNS migration enablement
+
+The first migration stage enables client DNS while retaining the exact
+automatically owned policy. Review a separate approval:
+
+```sh
+docker exec yggflare yggflare unifi client-dns-migration-enable-plan HOSTNAME --json
+docker exec yggflare yggflare unifi client-dns-migration-enable-apply HOSTNAME FINGERPRINT
+```
+
+Pause concurrent client configuration edits. The explicit apply requires
+the mounted secret, shared writer lock, fresh exact evidence and a durable
+private `/data/unifi-client-dns-migration-enable.json` journal. It sends
+only the two DNS fields, verifies the expected client configuration and
+unchanged ownership/policy with A/PTR, and retains the existing policy.
+If verification fails, inspect the journal; do not retry or remove it.
+A verified `enabled_policy_retained` stage is not a completed migration.
+Independent post-removal verification and recovery require a separate
+guarded workflow. No policy deletion or scheduler changes are included.
 
 ## Client DNS API compatibility pilot
 

@@ -48,6 +48,8 @@ def main(argv=None):
             "client-dns-review",
             "hybrid-dns-plan",
             "client-dns-migration-plan",
+            "client-dns-migration-enable-plan",
+            "client-dns-migration-enable-apply",
             "client-dns-pilot-plan",
             "client-dns-pilot-apply",
             "client-dns-enable-plan",
@@ -300,15 +302,32 @@ def main(argv=None):
         if applying:
             command.append(args.approval)
         return subprocess.run(command, check=False).returncode
-    if args.component == "unifi" and args.operation == "client-dns-migration-plan":
-        if not args.argument or args.approval or args.max_operations or args.details:
+    if args.component == "unifi" and args.operation in {
+        "client-dns-migration-plan",
+        "client-dns-migration-enable-plan",
+        "client-dns-migration-enable-apply",
+    }:
+        applying = args.operation.endswith("-apply")
+        if (
+            not args.argument
+            or applying != (args.approval is not None)
+            or (applying and not re.fullmatch(r"[0-9a-f]{64}", args.approval))
+            or args.max_operations
+            or args.details
+            or (applying and args.json)
+        ):
             parser.error(
-                "unifi client-dns-migration-plan requires HOSTNAME and accepts --json"
+                "Client DNS migration requires HOSTNAME; enable apply also requires "
+                "SHA-256 FINGERPRINT"
             )
         command = [sys.executable, "/app/unifi_client_dns_migration.py"]
+        if args.operation.startswith("client-dns-migration-enable-"):
+            command.append("--enable")
         if args.json:
             command.append("--json")
         command.extend(("--", args.argument))
+        if applying:
+            command.append(args.approval)
         return subprocess.run(command, check=False).returncode
     if args.component == "unifi" and args.operation == "hybrid-dns-plan":
         if args.argument or args.approval or args.max_operations or args.details:

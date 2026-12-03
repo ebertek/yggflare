@@ -1,6 +1,8 @@
-"""Read-only, single-host migration preflight; never authorize mutations."""
+"""Single-host migration evidence and separately approved client enablement."""
 
 import argparse
+import fcntl
+import hmac
 import http.client
 import json
 import signal
@@ -9,14 +11,29 @@ from pathlib import Path
 
 from cloudflare_api import CloudflareError
 from cloudflare_static_dns import load_inventory_entries
-from traefik_inventory import read
+from traefik_inventory import read, write
 from unifi_api import all_rows, get_client_configurations, hostname, row_id
-from unifi_apply import DIGEST, automatic_targets, load_ledger, migration_policy_matches
+from unifi_apply import (
+    DIGEST,
+    UNIFI_KEY_FILE,
+    automatic_targets,
+    load_ledger,
+    migration_policy_matches,
+)
 from unifi_client_dns import declared_mac, review
-from unifi_client_dns_pilot import ENABLE_STATE, STATE, settings_digest
+from unifi_client_dns_pilot import (
+    ENABLE_STATE,
+    STATE,
+    PilotError,
+    put_same_value,
+    settings_digest,
+)
 from unifi_hybrid_dns import ownership
 from unifi_inventory import mac
 from unifi_reconcile_plan import fingerprint, load_live, policy_fingerprint
+from yggflare_env import getenv
+
+MIGRATION_ENABLE_STATE = "unifi-client-dns-migration-enable.json"
 
 
 class MigrationError(ValueError):
@@ -48,8 +65,18 @@ def verified_pilots(compatibility, enablement, target):
     return enablement["fingerprint"]
 
 
-def migration_report(
-    live, entries, clients, configurations, policies, ledger, targets, selected, pilot
+def migration_inputs(
+    live,
+    entries,
+    clients,
+    configurations,
+    policies,
+    ledger,
+    targets,
+    selected,
+    pilot,
+    *,
+    enabled=False,
 ):
     """Bind the exact reviewed client, policy and expected settings without writes."""
     if not selected or hostname(selected) != selected:
@@ -60,6 +87,16 @@ def migration_report(
         )
     if policy_fingerprint(policies) != live.policies_id:
         raise MigrationError("Live policy evidence changed during review")
+    related = [
+        item for item in ledger["owned"] if item["operation"]["domain"] == selected
+    ]
+    if len(related) != 1:
+        raise MigrationError("Exact owned policy is required; unmanaged policy protected")
+    if related[0]["manual"] or "legacy" in related[0]:
+        raise MigrationError("Manual or legacy policy is protected")
+    declarations = [entry for entry in entries if entry["hostname"] == selected]
+    if len(declarations) != 1:
+        raise MigrationError("Client declaration is not unique")
     rows = review(
         live.comparison,
         entries,
@@ -73,9 +110,10 @@ def migration_report(
     row = rows[0]
     address = row["address"]
     if (
-        row["decision"] != "client_dns_candidate"
+        row["decision"]
+        != ("client_dns_configured" if enabled else "client_dns_candidate")
         or row["reservation"] != "matched"
-        or row["client_dns"] != "disabled"
+        or row["client_dns"] != ("matched" if enabled else "disabled")
         or row["policy_status"] != "matched"
         or row["forward"] != "matched"
         or row["reverse"] != "matched"
@@ -86,9 +124,6 @@ def migration_report(
         raise MigrationError(
             "Client or owned policy migration prerequisites are incomplete"
         )
-    declarations = [entry for entry in entries if entry["hostname"] == selected]
-    if len(declarations) != 1:
-        raise MigrationError("Client declaration is not unique")
     entry = declarations[0]
     matching = [
         item for item in configurations if mac(item.get("mac")) == declared_mac(entry)
@@ -99,15 +134,14 @@ def migration_report(
     identifier = row_id(client.get("_id"))
     if (
         sum(item.get("_id") == identifier for item in configurations) != 1
-        or client.get("local_dns_record_enabled") is not False
-        or client.get("local_dns_record") not in (None, "", selected)
+        or client.get("local_dns_record_enabled") is not enabled
+        or client.get("local_dns_record")
+        not in ((selected,) if enabled else (None, "", selected))
         or client.get("use_fixedip") is not True
         or client.get("fixed_ip") != address
     ):
         raise MigrationError("Client DNS or reservation settings require manual review")
-    owned = next(
-        item for item in ledger["owned"] if item["operation"]["domain"] == selected
-    )
+    owned = related[0]
     operation = owned["operation"]
     matched = [item for item in policies if item.get("id") == owned["policy_id"]]
     if len(matched) != 1 or not migration_policy_matches(matched[0], operation):
@@ -129,7 +163,7 @@ def migration_report(
         "policy_ttl_seconds": operation["ttlSeconds"],
         "before_settings_digest": settings_digest(client),
         "expected_settings_digest": settings_digest(expected),
-        "client_dns": "disabled",
+        "client_dns": "matched" if enabled else "disabled",
         "pilot_fingerprint": pilot,
         "caveat": (
             "Evidence fingerprint only, not an apply approval. No writes or "
@@ -149,12 +183,19 @@ def migration_report(
     encoded = json.dumps(report)
     if any(secret in encoded for secret in (live.key, live.token) if len(secret) >= 8):
         raise MigrationError("Migration report contains a credential echo")
-    return report
+    return report, identifier, fingerprint(entry)
 
 
-def run(selected):
+def migration_report(
+    live, entries, clients, configurations, policies, ledger, targets, selected, pilot
+):
+    return migration_inputs(
+        live, entries, clients, configurations, policies, ledger, targets, selected, pilot
+    )[0]
+
+
+def load_context(data, selected, *, enabled=False):
     live = load_live()
-    data = Path("/data")
     path = data / "unifi-ownership.json"
     ledger = load_ledger(path, live.target)
     compatibility = read(data / STATE)
@@ -165,7 +206,7 @@ def run(selected):
     configurations = get_client_configurations(live.config, live.key, live.site)
     policies = all_rows(live.config, live.key, "dns", live.site)
     targets = automatic_targets(live.comparison["source_zone"])
-    report = migration_report(
+    report, identifier, declaration_digest = migration_inputs(
         live,
         entries,
         clients,
@@ -175,6 +216,7 @@ def run(selected):
         targets,
         selected,
         pilot,
+        enabled=enabled,
     )
     if (
         load_ledger(path, live.target) != ledger
@@ -184,22 +226,130 @@ def run(selected):
         != live.policies_id
     ):
         raise MigrationError("Policy or pilot evidence changed during review")
-    return report
+    return live, report, identifier, declaration_digest, ledger
+
+
+def run(selected):
+    return load_context(Path("/data"), selected)[1]
+
+
+def enable_preview(data, selected):
+    """Prepare a separate approval that permits only enabling client DNS."""
+    try:
+        (data / MIGRATION_ENABLE_STATE).lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise MigrationError("Migration enablement already attempted; inspect journal")
+    live, evidence, identifier, declaration, ledger = load_context(data, selected)
+    report = {
+        **evidence,
+        "mode": "client_dns_migration_enable_plan",
+        "preflight_fingerprint": evidence["fingerprint"],
+        "payload": {
+            "local_dns_record": selected,
+            "local_dns_record_enabled": True,
+        },
+        "caveat": (
+            "Approval enables client DNS only; the owned policy is retained. "
+            "No policy deletion or independent client DNS proof."
+        ),
+    }
+    report["fingerprint"] = fingerprint(report)
+    encoded = json.dumps(report)
+    if any(secret in encoded for secret in (live.key, live.token) if len(secret) >= 8):
+        raise MigrationError("Migration approval contains a credential echo")
+    return live, report, identifier, declaration, ledger
+
+
+def run_enable(data, selected, approval=None):
+    if approval is None:
+        return enable_preview(data, selected)[1]
+    if not DIGEST.fullmatch(approval):
+        raise MigrationError("Migration enablement requires a SHA-256 fingerprint")
+    if getenv("YGGFLARE_UNIFI_API_KEY_FILE") != UNIFI_KEY_FILE:
+        raise MigrationError("Migration enablement requires the mounted UniFi secret")
+    path = data / MIGRATION_ENABLE_STATE
+    with (data / "unifi-apply.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        live, report, identifier, declaration, ledger = enable_preview(data, selected)
+        if not hmac.compare_digest(report["fingerprint"], approval):
+            raise MigrationError("Migration inputs changed; review a fresh enable plan")
+        # Confirm the client settings again before recording intent.
+        rows = get_client_configurations(live.config, live.key, live.site)
+        matching = [row for row in rows if row.get("_id") == identifier]
+        if (
+            len(matching) != 1
+            or settings_digest(matching[0]) != report["before_settings_digest"]
+        ):
+            raise MigrationError("Client settings changed before enablement")
+        state = {
+            "version": 1,
+            "target": live.target,
+            "hostname": selected,
+            "address": report["address"],
+            "fingerprint": approval,
+            "preflight_fingerprint": report["preflight_fingerprint"],
+            "pilot_fingerprint": report["pilot_fingerprint"],
+            "policy_digest": report["policy_digest"],
+            "before_settings_digest": report["before_settings_digest"],
+            "expected_settings_digest": report["expected_settings_digest"],
+            "declaration_digest": declaration,
+            "status": "pending",
+            "stage": "intent",
+        }
+        write(path, state, durable=True)
+        try:
+            state["acknowledgement"] = put_same_value(live, report, identifier)
+        except PilotError as error:
+            raise MigrationError(
+                "Client PUT not verified; inspect migration enablement journal"
+            ) from error
+        state["stage"] = "acknowledged"
+        write(path, state, durable=True)
+        refreshed, checked, current_id, current_declaration, current_ledger = (
+            load_context(data, selected, enabled=True)
+        )
+        if (
+            refreshed.target != live.target
+            or refreshed.inputs != live.inputs
+            or current_id != identifier
+            or current_declaration != declaration
+            or current_ledger != ledger
+            or checked["before_settings_digest"] != report["expected_settings_digest"]
+            or checked["policy_digest"] != report["policy_digest"]
+            or checked["pilot_fingerprint"] != report["pilot_fingerprint"]
+        ):
+            raise MigrationError("Enablement verification failed; preserve existing policy")
+        state["status"] = "verified"
+        state["stage"] = "enabled_policy_retained"
+        write(path, state, durable=True)
+        return "Client DNS enabled and verified; owned policy retained (migration incomplete)"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("hostname")
+    parser.add_argument("fingerprint", nargs="?")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--enable", action="store_true")
     args = parser.parse_args()
     signal.alarm(120)
     try:
-        report = run(args.hostname)
-        if args.json:
+        if args.fingerprint and (not args.enable or args.json):
+            raise MigrationError("Invalid migration invocation")
+        report = (
+            run_enable(Path("/data"), args.hostname, args.fingerprint)
+            if args.enable
+            else run(args.hostname)
+        )
+        if isinstance(report, str):
+            print(report)
+        elif args.json:
             print(json.dumps(report, indent=2, sort_keys=True))
         else:
-            print(f"Client DNS migration preflight: {report['hostname']}")
-            print(f"Evidence fingerprint: {report['fingerprint']}")
+            print(f"Client DNS migration plan: {report['hostname']}")
+            print(f"Fingerprint: {report['fingerprint']}")
             print(report["caveat"])
         return 0
     except MigrationError as error:
@@ -215,7 +365,11 @@ def main():
         http.client.HTTPException,
         CloudflareError,
     ):
-        print("Client DNS migration preflight unavailable.", file=sys.stderr)
+        print(
+            "Client DNS migration unavailable; inspect private evidence and any "
+            "migration enablement journal before retrying.",
+            file=sys.stderr,
+        )
         return 2
     finally:
         signal.alarm(0)
