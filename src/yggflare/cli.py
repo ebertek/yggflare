@@ -76,6 +76,7 @@ def main(argv=None):
             "orphan-apply",
             "verify",
             "restore-test",
+            "replicate",
             "run",
             "discord-test",
             "status",
@@ -419,6 +420,17 @@ def main(argv=None):
             command.append("--json")
         return subprocess.run(command, check=False).returncode
     if args.component != "cloudflare":
+        if (
+            args.component == "backup"
+            and args.operation == "replicate"
+            and args.argument
+            and args.approval is None
+            and args.max_operations == 0
+        ):
+            return subprocess.run(
+                [sys.executable, "/app/backup_replica.py", args.argument],
+                check=False,
+            ).returncode
         if args.component == "doctor" and args.operation == "run":
             return subprocess.run(
                 [sys.executable, "/app/doctor.py"], check=False

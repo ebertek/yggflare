@@ -14,6 +14,9 @@ import time
 from pathlib import Path
 
 from backup import create_snapshot, prune_snapshots
+from backup_replica import JOB as BACKUP_REPLICA_JOB
+from backup_replica import RETRY_SECONDS as BACKUP_REPLICA_RETRY
+from backup_replica import enabled as backup_replica_enabled
 from integration_inventory import ADAPTERS, scheduled
 from integration_inventory import INTERVAL as INTEGRATION_INTERVAL
 from job_status import (
@@ -21,6 +24,7 @@ from job_status import (
     UNIFI_IPV6_JOB,
     UNIFI_NO_ELIGIBLE_CREATES,
     JobPending,
+    artifact_status,
     track,
 )
 from mcp_http import HTTPListener
@@ -186,6 +190,7 @@ def job_label(script):
         "unifi_apply.py": "UniFi guarded DNS create",
         "unifi_ipv6_review.py": "UniFi IPv6 assurance",
         "probe_inventory.py": "Independent connectivity probes",
+        "backup_replica.py": "Off-host backup replica",
     }.get(Path(script).name, "Scheduled job")
 
 
@@ -204,6 +209,8 @@ def run(args, *, env=None, unifi_noop_log=None):
             )
         )
     )
+    if Path(args[1]).name == "backup_replica.py":
+        component = "backup"
     label = job_label(args[1])
     started = time.monotonic()
     announced = unifi_noop_log is None
@@ -421,6 +428,16 @@ def tracked(job):
     return track(DATA, job, lambda message: log("warning", "controller", message))
 
 
+def run_backup_replica(day):
+    with tracked(BACKUP_REPLICA_JOB):
+        latest = artifact_status(BACKUP).get("latest")
+        dated_prefix = f"yggflare-{day.replace('-', '')}T"
+        if latest is None or not latest["name"].startswith(dated_prefix):
+            raise ValueError("Today's local archive is unavailable")
+        run([sys.executable, "/app/backup_replica.py", latest["name"]])
+        (DATA / "backup-replica-last-run.txt").write_text(day + "\n", encoding="utf-8")
+
+
 def unifi_apply_interval(environ):
     """Validate the independent DNS writer cadence before scheduling writes."""
     name = "YGGFLARE_UNIFI_APPLY_INTERVAL_SECONDS"
@@ -481,6 +498,14 @@ def run_scheduler(listener=None):
         if backup_marker.exists()
         else None
     )
+    replicate_backups = backup_replica_enabled()
+    replica_marker = DATA / "backup-replica-last-run.txt"
+    last_replica_day = (
+        replica_marker.read_text(encoding="utf-8").strip()
+        if replicate_backups and replica_marker.exists()
+        else None
+    )
+    next_replica_attempt = 0.0
     network_marker = DATA / "network-last-run.txt"
     last_network_day = (
         network_marker.read_text(encoding="utf-8").strip()
@@ -571,8 +596,9 @@ def run_scheduler(listener=None):
                 )
             next_probe = time.monotonic() + PROBE_INTERVAL
         current_utc = dt.datetime.now(dt.timezone.utc)
+        backup_day = current_utc.date().isoformat()
         if (current_utc.hour, current_utc.minute) >= (4, 0):
-            if last_backup_day != current_utc.date().isoformat():
+            if last_backup_day != backup_day:
                 try:
                     with tracked("backup"):
                         archive = create_snapshot(
@@ -580,10 +606,24 @@ def run_scheduler(listener=None):
                         )
                         prune_snapshots(BACKUP)
                         log("info", "backup", f"Snapshot created: {archive.name}")
-                    last_backup_day = current_utc.date().isoformat()
+                    last_backup_day = backup_day
                     backup_marker.write_text(last_backup_day + "\n", encoding="utf-8")
                 except Exception as error:
                     log("error", "backup", f"Cycle failed: {error}")
+            if (
+                replicate_backups
+                and last_backup_day == backup_day
+                and last_replica_day != backup_day
+                and time.monotonic() >= next_replica_attempt
+            ):
+                try:
+                    run_backup_replica(backup_day)
+                    last_replica_day = backup_day
+                except Exception:
+                    log(
+                        "warning", "backup", "Off-host replica not verified; will retry"
+                    )
+                    next_replica_attempt = time.monotonic() + BACKUP_REPLICA_RETRY
         if (current_utc.hour, current_utc.minute) >= (NETWORK_HOUR, NETWORK_MINUTE):
             if last_network_day != current_utc.date().isoformat():
                 try:
