@@ -16,7 +16,12 @@ from pathlib import Path
 from backup import create_snapshot, prune_snapshots
 from integration_inventory import ADAPTERS, scheduled
 from integration_inventory import INTERVAL as INTEGRATION_INTERVAL
-from job_status import DNS_VERIFICATION_PENDING_EXIT, JobPending, track
+from job_status import (
+    DNS_VERIFICATION_PENDING_EXIT,
+    UNIFI_NO_ELIGIBLE_CREATES,
+    JobPending,
+    track,
+)
 from mcp_http import HTTPListener
 from mcp_http import enabled as mcp_enabled
 from mcp_http import settings as mcp_settings
@@ -39,6 +44,19 @@ SHUTDOWN_GRACE_SECONDS = 3
 UNIFI_APPLY_INTERVAL_DEFAULT = 60
 UNIFI_PENDING_INTERVAL = 30
 UNIFI_FAILURE_BACKOFF = 300
+UNIFI_NOOP_LOG_INTERVAL = 15 * 60
+
+
+class UniFiNoopLog:
+    """Keep the first and periodic no-op messages for a single scheduler."""
+
+    last = None
+
+    def should_report(self, now):
+        if self.last is not None and now - self.last < UNIFI_NOOP_LOG_INTERVAL:
+            return False
+        self.last = now
+        return True
 
 
 class ShutdownRequested(BaseException):
@@ -168,7 +186,7 @@ def job_label(script):
     }.get(Path(script).name, "Scheduled job")
 
 
-def run(args, *, env=None):
+def run(args, *, env=None, unifi_noop_log=None):
     component = (
         "probe"
         if Path(args[1]).name == "probe_inventory.py"
@@ -184,7 +202,10 @@ def run(args, *, env=None):
     )
     label = job_label(args[1])
     started = time.monotonic()
-    log("info", component, f"{label} started")
+    announced = unifi_noop_log is None
+    no_eligible_creates = False
+    if announced:
+        log("info", component, f"{label} started")
     with subprocess.Popen(
         args,
         env=env,
@@ -197,7 +218,16 @@ def run(args, *, env=None):
         try:
             assert process.stdout is not None
             for line in process.stdout:
-                log("info", component, line.rstrip("\n"))
+                line = line.rstrip("\n")
+                if not announced:
+                    if not no_eligible_creates and line == UNIFI_NO_ELIGIBLE_CREATES:
+                        no_eligible_creates = True
+                        continue
+                    log("info", component, f"{label} started")
+                    announced = True
+                    if no_eligible_creates:
+                        log("info", component, UNIFI_NO_ELIGIBLE_CREATES)
+                log("info", component, line)
             try:
                 exit_code = process.wait(timeout=3300)
             except subprocess.TimeoutExpired as error:
@@ -206,6 +236,8 @@ def run(args, *, env=None):
             # Includes the SIGTERM exception. Do not leave subprocesses
             # running or block indefinitely in Popen.__exit__().
             stop_child_group(process)
+            if unifi_noop_log is not None:
+                unifi_noop_log.last = None
             log(
                 "warning",
                 component,
@@ -216,10 +248,21 @@ def run(args, *, env=None):
         Path(args[1]).name == "unifi_apply.py"
         and exit_code == DNS_VERIFICATION_PENDING_EXIT
     )
+    completed = time.monotonic()
+    if unifi_noop_log is not None:
+        if not announced and no_eligible_creates and exit_code == 0:
+            if unifi_noop_log.should_report(completed):
+                log("info", component, UNIFI_NO_ELIGIBLE_CREATES, exit_code=exit_code)
+            return 0
+        unifi_noop_log.last = None
+        if not announced:
+            log("info", component, f"{label} started")
+            if no_eligible_creates:
+                log("info", component, UNIFI_NO_ELIGIBLE_CREATES)
     log(
         "info" if exit_code == 0 or pending else "error",
         component,
-        f"{label} {'pending DNS verification' if pending else 'finished'} in {time.monotonic() - started:.1f}s",
+        f"{label} {'pending DNS verification' if pending else 'finished'} in {completed - started:.1f}s",
         exit_code=exit_code,
     )
     if pending:
@@ -383,13 +426,16 @@ def unifi_apply_interval(environ):
     return int(raw)
 
 
-def run_unifi_apply(interval):
+def run_unifi_apply(interval, noop_log=None):
     """Schedule pending verification separately from new creates and failures."""
     delay = interval
     try:
         with tracked("unifi_apply"):
             try:
-                run([sys.executable, "/app/unifi_apply.py", "--automatic"])
+                run(
+                    [sys.executable, "/app/unifi_apply.py", "--automatic"],
+                    unifi_noop_log=noop_log,
+                )
             except JobPending:
                 delay = UNIFI_PENDING_INTERVAL
                 raise
@@ -420,6 +466,7 @@ def run_scheduler(listener=None):
         else UNIFI_APPLY_INTERVAL_DEFAULT
     )
     next_unifi_apply = 0.0
+    unifi_noop_log = UniFiNoopLog()
     backup_marker = DATA / "backup-last-run.txt"
     last_backup_day = (
         backup_marker.read_text(encoding="utf-8").strip()
@@ -492,7 +539,7 @@ def run_scheduler(listener=None):
                     )
                 next_integration[adapter] = time.monotonic() + INTEGRATION_INTERVAL
         if unifi_auto_apply and time.monotonic() >= next_unifi_apply:
-            delay = run_unifi_apply(unifi_interval)
+            delay = run_unifi_apply(unifi_interval, unifi_noop_log)
             next_unifi_apply = time.monotonic() + delay
         if (
             getenv("YGGFLARE_PROBES_ENABLED") == "true"

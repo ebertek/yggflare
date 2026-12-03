@@ -26,6 +26,7 @@ JOBS = (
 )
 DNS_VERIFICATION_PENDING_EXIT = 3
 DNS_VERIFICATION_PENDING = "pending_dns_verification"
+UNIFI_NO_ELIGIBLE_CREATES = "No eligible declared UniFi creates"
 MAX_HISTORY = 20
 MAX_BYTES = 128 * 1024
 
