@@ -700,6 +700,15 @@ overall deadline and bounded socket timeouts. Failure preserves the last
 complete snapshot. An HTTP response (including 302/401) is not proof of
 Access enforcement or external reachability.
 
+With the separate `YGGFLARE_PROBES_INVENTORY_TARGETS=true` opt-in, an
+explicit target can omit `address` to follow one exact primary hostname
+in `/config/static-hosts.json`. Its selected port must be declared there
+with `"protocol": "tcp"`. Retired entries, aliases, shared primary or
+companion addresses, and out-of-scope targets are rejected. The collector
+revalidates the declarations before each refresh. An existing explicit
+numeric probe takes precedence when both select the same endpoint.
+Observed DNS replies and discovery results never generate targets.
+
 ```sh
 docker exec yggflare yggflare probes refresh
 docker exec yggflare yggflare probes status
