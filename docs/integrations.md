@@ -232,6 +232,19 @@ digest, configured policy TTL, and observed gateway A and PTR TTLs.
 Independent client DNS verification needs evidence after policy absence
 and cache expiry.
 
+### Cloudflare desired-source cutover review
+
+```sh
+docker exec yggflare yggflare unifi cloudflare-cutover-review HOSTNAME --json
+```
+
+This simulates omitting one exact unproxied internal A record from UniFi
+planning. Review the current declaration, internal record and retained DNS
+references, and any change to the expected canonical PTR. Current gateway
+replies are collected with all records still in place. Resolver independence,
+replacement of Cloudflare as a desired source, and retirement authorization
+remain separate prerequisites.
+
 ## Client DNS API compatibility pilot
 
 The legacy client configuration endpoint has been observed to accept a
