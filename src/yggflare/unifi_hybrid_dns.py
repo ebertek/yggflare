@@ -11,7 +11,12 @@ from pathlib import Path
 from cloudflare_api import CloudflareError
 from cloudflare_static_dns import load_inventory_entries
 from unifi_api import all_rows, get_client_configurations
-from unifi_apply import automatic_targets, load_ledger, policy_matches
+from unifi_apply import (
+    automatic_targets,
+    load_ledger,
+    migration_policy_matches,
+    policy_matches,
+)
 from unifi_client_dns import configuration_index, review
 from unifi_reconcile_plan import load_live, policy_fingerprint, preview
 
@@ -49,6 +54,16 @@ def ownership(name, address, policies, ledger):
     if "legacy" in entry:
         return "legacy"
     return "automatic"
+
+
+def migration_policy_supported(name, policies, ledger):
+    owned = next(
+        entry for entry in ledger["owned"] if entry["operation"]["domain"] == name
+    )
+    matched = [policy for policy in policies if policy.get("id") == owned["policy_id"]]
+    return len(matched) == 1 and migration_policy_matches(
+        matched[0], owned["operation"]
+    )
 
 
 def client_choice(row, owner, policy, pending, pilot_verified):
@@ -124,6 +139,8 @@ def assess(
             backend, reason, potential = client_choice(
                 client, owner, policy, pending, ledger["pilot_verified"]
             )
+            if potential and not migration_policy_supported(name, policies, ledger):
+                backend, reason, potential = "review", "policy_metadata_review", False
         elif owner in {"conflict", "drift"}:
             reason = "ownership_conflict"
         elif client and client["decision"] not in FALLBACK_DECISIONS:

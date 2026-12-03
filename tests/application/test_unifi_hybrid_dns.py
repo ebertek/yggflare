@@ -16,7 +16,7 @@ OP = {
     "enabled": True,
     "ttlSeconds": 300,
 }
-POLICY = {"id": "policy-id", **OP}
+POLICY = {"id": "policy-id", **{k: v for k, v in OP.items() if k != "operation"}}
 
 
 class HybridDNSTests(unittest.TestCase):
@@ -90,6 +90,17 @@ class HybridDNSTests(unittest.TestCase):
         self.assert_choice("client_dns", "migration_candidate", 1)
         self.client.update(decision="client_dns_configured", client_dns="matched")
         self.assert_choice("client_dns", "duplicate_backend_review", 1)
+
+    def test_migration_metadata_matches_preflight(self):
+        self.policies[0]["metadata"] = {"origin": "USER_DEFINED"}
+        self.assert_choice("client_dns", "migration_candidate", 1)
+        self.policies[0]["metadata"] = {"origin": "DERIVED"}
+        self.assert_choice("review", "policy_metadata_review")
+        self.policies[0]["metadata"] = {"origin": "USER_DEFINED", "extra": True}
+        self.assert_choice("review", "policy_metadata_review")
+        self.policies[0]["metadata"] = {"origin": "USER_DEFINED"}
+        self.policies[0]["extra"] = True
+        self.assert_choice("review", "policy_metadata_review")
 
     def test_client_dns_without_policy(self):
         self.absent_policy()

@@ -11,7 +11,7 @@ from cloudflare_api import CloudflareError
 from cloudflare_static_dns import load_inventory_entries
 from traefik_inventory import read
 from unifi_api import all_rows, get_client_configurations, hostname, row_id
-from unifi_apply import DIGEST, automatic_targets, load_ledger, policy_matches
+from unifi_apply import DIGEST, automatic_targets, load_ledger, migration_policy_matches
 from unifi_client_dns import declared_mac, review
 from unifi_client_dns_pilot import ENABLE_STATE, STATE, settings_digest
 from unifi_hybrid_dns import ownership
@@ -110,12 +110,7 @@ def migration_report(
     )
     operation = owned["operation"]
     matched = [item for item in policies if item.get("id") == owned["policy_id"]]
-    if (
-        len(matched) != 1
-        or not policy_matches(matched[0], operation)
-        or matched[0].get("metadata") not in (None, {})
-        or set(matched[0]) - (set(operation) - {"operation"} | {"id", "metadata"})
-    ):
+    if len(matched) != 1 or not migration_policy_matches(matched[0], operation):
         raise MigrationError("Owned policy has unsupported or modified fields")
     expected = {
         **client,
