@@ -122,6 +122,10 @@ isolation. Discord notices are best-effort, after verified completion only,
 with no retry after an ambiguous delivery. No legacy endpoint is adopted by
 this workflow.
 
+Blocked retirement logs report the stage that stopped the cycle, such as live
+evidence review, candidate revalidation, or deletion acknowledgement. Use that
+stage with the private journal to investigate the failure.
+
 ### Explicit adoption of a retired, unmanaged Docker A record
 
 For a single legacy internal hostname that is no longer declared, review:
