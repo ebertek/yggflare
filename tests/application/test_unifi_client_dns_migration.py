@@ -7,17 +7,19 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import cli
-from traefik_inventory import read
+from traefik_inventory import read, write
 from unifi_client_dns_migration import (
     MIGRATION_ENABLE_STATE,
     MigrationError,
     enable_preview,
     migration_report,
     recover_enablement,
+    removal_review,
     run_enable,
+    verification_binding,
     verified_pilots,
 )
-from unifi_reconcile_plan import policy_fingerprint
+from unifi_reconcile_plan import fingerprint, policy_fingerprint
 
 NAME = "device.example.net"
 IP = "192.168.10.8"
@@ -232,6 +234,81 @@ class MigrationTests(unittest.TestCase):
                 ],
                 check=False,
             )
+
+    def test_removal_review_requires_verified_bound_evidence_and_no_dependencies(self):
+        data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = data / MIGRATION_ENABLE_STATE
+        declaration = fingerprint(self.entries[0])
+        report = self.report()
+        state = {
+            "version": 1,
+            "hostname": NAME,
+            "target": self.live.target,
+            "address": IP,
+            "status": "verified",
+            "stage": "enabled_policy_retained",
+            "acknowledgement": "full",
+            "policy_digest": report["policy_digest"],
+            "pilot_fingerprint": report["pilot_fingerprint"],
+            "expected_settings_digest": report["expected_settings_digest"],
+            "declaration_digest": declaration,
+            "verification_binding": verification_binding(
+                self.live, ID, declaration, self.ledger
+            ),
+        }
+        write(path, state)
+        context = (
+            self.live,
+            {
+                **report,
+                "before_settings_digest": report["expected_settings_digest"],
+            },
+            ID,
+            declaration,
+            self.ledger,
+        )
+        with (
+            patch("unifi_client_dns_migration.load_context", return_value=context),
+            patch("unifi_client_dns_migration.load_ledger", return_value=self.ledger),
+            patch(
+                "unifi_client_dns_migration.load_inventory_entries",
+                return_value=self.entries,
+            ),
+            patch(
+                "unifi_client_dns_migration.load_retained_dns", return_value=[]
+            ) as retained,
+            patch("unifi_client_dns_migration.all_rows", return_value=self.policies),
+            patch(
+                "unifi_client_dns_migration.check_policy_dependencies"
+            ) as dependencies,
+            patch(
+                "unifi_client_dns_migration.query_with_ttl",
+                side_effect=[("answered", [IP], 71), ("answered", [NAME + "."], 120)],
+            ),
+        ):
+            result = removal_review(data, NAME)
+            self.assertTrue(result["policy_retained"])
+            self.assertFalse(result["independent_dns_verified"])
+            self.assertFalse(result["policy_removal_authorized"])
+            self.assertEqual(result["observed_a_ttl_seconds"], 71)
+            self.assertEqual(result["observed_ptr_ttl_seconds"], 120)
+            self.assertNotIn(ID, str(result))
+            self.assertEqual(read(path), state)
+            dependencies.assert_called_once_with(
+                self.live, OP, self.policies, ID, preserve_primary=True
+            )
+            retained.return_value = [
+                {"hostname": "alias.example.net", "type": "CNAME", "content": NAME}
+            ]
+            with self.assertRaisesRegex(MigrationError, "Private DNS declaration"):
+                removal_review(data, NAME)
+            write(path, {**state, "status": "pending", "stage": "acknowledged"})
+            with self.assertRaisesRegex(MigrationError, "bound, verified enablement"):
+                removal_review(data, NAME)
+            write(path, {**state, "policy_digest": "0" * 64})
+            with self.assertRaisesRegex(MigrationError, "verification failed"):
+                removal_review(data, NAME)
+            dependencies.assert_called_once()
 
     def context(self):
         return self.live, self.report(), ID, "declaration", self.ledger

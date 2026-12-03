@@ -4,18 +4,21 @@ import argparse
 import fcntl
 import hmac
 import http.client
+import ipaddress
 import json
 import signal
 import sys
 from pathlib import Path
 
-from cloudflare_api import CloudflareError
+from cloudflare_internal_retirement import mentions
+from cloudflare_retained_dns import load_retained_dns
 from cloudflare_static_dns import load_inventory_entries
 from traefik_inventory import read, write
 from unifi_api import all_rows, get_client_configurations, hostname, row_id
 from unifi_apply import (
     DIGEST,
     UNIFI_KEY_FILE,
+    ApplyError,
     automatic_targets,
     load_ledger,
     migration_policy_matches,
@@ -28,9 +31,11 @@ from unifi_client_dns_pilot import (
     put_same_value,
     settings_digest,
 )
+from unifi_dns_verify import query_with_ttl
 from unifi_hybrid_dns import ownership
 from unifi_hybrid_status import ACKNOWLEDGEMENTS, MIGRATION_ENABLE_STATE
 from unifi_inventory import mac
+from unifi_legacy_claim import check_policy_dependencies
 from unifi_reconcile_plan import fingerprint, load_live, policy_fingerprint
 from yggflare_env import getenv
 
@@ -283,8 +288,8 @@ def verification_binding(live, identifier, declaration, ledger):
     )
 
 
-def verify_enablement(data, path, state):
-    """Recheck acknowledged enablement using only live reads and the journal."""
+def check_enabled_context(data, state):
+    """Recheck the live client, retained policy and original enablement evidence."""
     live, report, identifier, declaration, ledger = load_context(
         data, state["hostname"], enabled=True
     )
@@ -293,11 +298,18 @@ def verify_enablement(data, path, state):
         or state["verification_binding"]
         != verification_binding(live, identifier, declaration, ledger)
         or state["address"] != report["address"]
+        or state["declaration_digest"] != declaration
         or state["policy_digest"] != report["policy_digest"]
         or state["pilot_fingerprint"] != report["pilot_fingerprint"]
         or state["expected_settings_digest"] != report["before_settings_digest"]
     ):
         raise MigrationError("Enablement verification failed; preserve existing policy")
+    return live, report, declaration, ledger
+
+
+def verify_enablement(data, path, state):
+    """Verify an acknowledged enablement and advance only its local journal."""
+    check_enabled_context(data, state)
     write(
         path,
         {**state, "status": "verified", "stage": "enabled_policy_retained"},
@@ -306,6 +318,114 @@ def verify_enablement(data, path, state):
     return (
         "Client DNS enabled and verified; owned policy retained (migration incomplete)"
     )
+
+
+def removal_review(data, selected):
+    """Prepare a dependency and recovery review while both backends remain present."""
+    path = data / MIGRATION_ENABLE_STATE
+    state = read(path)
+    if (
+        not selected
+        or hostname(selected) != selected
+        or state.get("hostname") != selected
+        or state.get("status") != "verified"
+        or state.get("stage") != "enabled_policy_retained"
+        or state.get("acknowledgement") not in ACKNOWLEDGEMENTS
+        or not DIGEST.fullmatch(str(state.get("verification_binding", "")))
+    ):
+        raise MigrationError("Removal review requires bound, verified enablement")
+    live, report, declaration, ledger = check_enabled_context(data, state)
+    address = report["address"]
+    inventory = Path("/config/static-hosts.json")
+    retained_dns = Path("/config/retained-dns.json")
+    entries = load_inventory_entries(inventory)
+    retained = load_retained_dns(retained_dns)
+    primary = [entry for entry in entries if entry["hostname"] == selected]
+    if len(primary) != 1 or fingerprint(primary[0]) != declaration:
+        raise MigrationError("Client declaration changed during removal review")
+    if any(
+        mentions(
+            [
+                entry["hostname"],
+                entry["ipv4"],
+                entry.get("aliases"),
+                entry.get("additional_ipv4"),
+            ],
+            selected,
+            address,
+        )
+        for entry in entries
+        if entry is not primary[0]
+    ) or any(
+        mentions([record["hostname"], record.get("content")], selected, address)
+        or (
+            record["type"] == "PTR"
+            and record["hostname"] == ipaddress.IPv4Address(address).reverse_pointer
+        )
+        for record in retained
+    ):
+        raise MigrationError("Private DNS declaration protects the policy target")
+    owned = next(
+        item for item in ledger["owned"] if item["operation"]["domain"] == selected
+    )
+    policies = all_rows(live.config, live.key, "dns", live.site)
+    if policy_fingerprint(policies) != live.policies_id:
+        raise MigrationError("Live policy evidence changed during removal review")
+    try:
+        check_policy_dependencies(
+            live,
+            owned["operation"],
+            policies,
+            owned["policy_id"],
+            preserve_primary=True,
+        )
+    except ApplyError as error:
+        raise MigrationError(str(error)) from error
+    gateway = live.config[0]
+    reverse_name = ipaddress.IPv4Address(address).reverse_pointer + "."
+    forward, addresses, forward_ttl = query_with_ttl(gateway, selected + ".", "A")
+    reverse, names, reverse_ttl = query_with_ttl(gateway, reverse_name, "PTR")
+    if (
+        (forward, addresses) != ("answered", [address])
+        or (reverse, names) != ("answered", [selected + "."])
+        or forward_ttl is None
+        or reverse_ttl is None
+    ):
+        raise MigrationError(
+            "Exact gateway A and PTR replies are required for removal review"
+        )
+    if (
+        read(path) != state
+        or load_inventory_entries(inventory) != entries
+        or load_retained_dns(retained_dns) != retained
+        or load_ledger(data / "unifi-ownership.json", live.target) != ledger
+        or policy_fingerprint(all_rows(live.config, live.key, "dns", live.site))
+        != live.policies_id
+    ):
+        raise MigrationError("Migration evidence changed during removal review")
+    result = {
+        "mode": "read_only_client_dns_migration_removal_review",
+        "hostname": selected,
+        "address": address,
+        "policy_digest": report["policy_digest"],
+        "policy_ttl_seconds": report["policy_ttl_seconds"],
+        "observed_a_ttl_seconds": forward_ttl,
+        "observed_ptr_ttl_seconds": reverse_ttl,
+        "enabled_settings_digest": report["before_settings_digest"],
+        "dependency_check": "no_conflicts_observed",
+        "forward": "matched",
+        "reverse": "matched",
+        "policy_retained": True,
+        "policy_removal_authorized": False,
+        "independent_dns_verified": False,
+    }
+    if any(
+        secret in json.dumps(result)
+        for secret in (live.key, live.token)
+        if len(secret) >= 8
+    ):
+        raise MigrationError("Removal review contains a credential echo")
+    return result
 
 
 def recover_enablement(data, selected):
@@ -387,6 +507,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--enable", action="store_true")
     mode.add_argument("--verify-enable", action="store_true")
+    mode.add_argument("--review-removal", action="store_true")
     args = parser.parse_args()
     signal.alarm(120)
     try:
@@ -394,7 +515,9 @@ def main():
             args.verify_enable and args.json
         ):
             raise MigrationError("Invalid migration invocation")
-        if args.verify_enable:
+        if args.review_removal:
+            report = removal_review(Path("/data"), args.hostname)
+        elif args.verify_enable:
             report = recover_enablement(Path("/data"), args.hostname)
         elif args.enable:
             report = run_enable(Path("/data"), args.hostname, args.fingerprint)
@@ -404,6 +527,9 @@ def main():
             print(report)
         elif args.json:
             print(json.dumps(report, indent=2, sort_keys=True))
+        elif args.review_removal:
+            print(f"Client DNS policy removal review: {report['hostname']}")
+            print("Dependencies checked. Policy remains present; review only.")
         else:
             print(f"Client DNS migration plan: {report['hostname']}")
             print(f"Fingerprint: {report['fingerprint']}")
@@ -418,9 +544,9 @@ def main():
         TypeError,
         KeyError,
         AttributeError,
-        RecursionError,
+        RuntimeError,
+        StopIteration,
         http.client.HTTPException,
-        CloudflareError,
     ):
         print(
             "Client DNS migration unavailable; inspect private evidence and any "
