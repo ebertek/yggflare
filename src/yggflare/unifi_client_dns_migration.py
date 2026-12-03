@@ -304,7 +304,7 @@ def check_enabled_context(data, state):
         or state["expected_settings_digest"] != report["before_settings_digest"]
     ):
         raise MigrationError("Enablement verification failed; preserve existing policy")
-    return live, report, declaration, ledger
+    return live, report, identifier, declaration, ledger
 
 
 def verify_enablement(data, path, state):
@@ -320,9 +320,7 @@ def verify_enablement(data, path, state):
     )
 
 
-def removal_review(data, selected):
-    """Prepare a dependency and recovery review while both backends remain present."""
-    path = data / MIGRATION_ENABLE_STATE
+def verified_enablement_state(path, selected):
     state = read(path)
     if (
         not selected
@@ -333,8 +331,87 @@ def removal_review(data, selected):
         or state.get("acknowledgement") not in ACKNOWLEDGEMENTS
         or not DIGEST.fullmatch(str(state.get("verification_binding", "")))
     ):
-        raise MigrationError("Removal review requires bound, verified enablement")
-    live, report, declaration, ledger = check_enabled_context(data, state)
+        raise MigrationError("Migration review requires bound, verified enablement")
+    return state
+
+
+def original_dns_name_mode(current, selected, digest):
+    """Reconstruct only the four DNS name shapes permitted before enablement."""
+    without_name = {
+        **current,
+        "local_dns_record_enabled": False,
+    }
+    without_name.pop("local_dns_record")
+    candidates = {
+        "omitted": without_name,
+        "null": {**without_name, "local_dns_record": None},
+        "empty": {**without_name, "local_dns_record": ""},
+        "retained_hostname": {**without_name, "local_dns_record": selected},
+    }
+    matches = [
+        mode
+        for mode, settings in candidates.items()
+        if settings_digest(settings) == digest
+    ]
+    if len(matches) != 1:
+        raise MigrationError(
+            "Original client DNS settings cannot be uniquely reconstructed"
+        )
+    return matches[0]
+
+
+def rollback_review(data, selected):
+    """Review exact pre-enablement settings while the verified policy is present."""
+    path = data / MIGRATION_ENABLE_STATE
+    state = verified_enablement_state(path, selected)
+    live, evidence, identifier, _, ledger = check_enabled_context(data, state)
+    if not DIGEST.fullmatch(str(state.get("before_settings_digest", ""))):
+        raise MigrationError("Enablement journal lacks an original settings digest")
+    configurations = get_client_configurations(live.config, live.key, live.site)
+    matches = [row for row in configurations if row.get("_id") == identifier]
+    if (
+        len(matches) != 1
+        or matches[0].get("local_dns_record_enabled") is not True
+        or matches[0].get("local_dns_record") != selected
+        or settings_digest(matches[0]) != evidence["before_settings_digest"]
+    ):
+        raise MigrationError("Client settings changed during rollback review")
+    mode = original_dns_name_mode(matches[0], selected, state["before_settings_digest"])
+    if (
+        read(path) != state
+        or load_ledger(data / "unifi-ownership.json", live.target) != ledger
+        or policy_fingerprint(all_rows(live.config, live.key, "dns", live.site))
+        != live.policies_id
+    ):
+        raise MigrationError("Migration evidence changed during rollback review")
+    result = {
+        "mode": "read_only_client_dns_migration_rollback_review",
+        "hostname": selected,
+        "original_dns_name_mode": mode,
+        "original_dns_enabled": False,
+        "original_settings_digest": state["before_settings_digest"],
+        "enabled_settings_digest": evidence["before_settings_digest"],
+        "policy_digest": evidence["policy_digest"],
+        "policy_retained": True,
+        "forward": "matched",
+        "reverse": "matched",
+        "rollback_authorized": False,
+        "caveat": (
+            "The original settings match the journal digest. Restoring this "
+            "exact shape requires a separately verified gateway write workflow."
+        ),
+    }
+    encoded = json.dumps(result)
+    if any(secret in encoded for secret in (live.key, live.token) if len(secret) >= 8):
+        raise MigrationError("Rollback review contains a credential echo")
+    return result
+
+
+def removal_review(data, selected):
+    """Prepare a dependency and recovery review while both backends remain present."""
+    path = data / MIGRATION_ENABLE_STATE
+    state = verified_enablement_state(path, selected)
+    live, report, _, declaration, ledger = check_enabled_context(data, state)
     address = report["address"]
     inventory = Path("/config/static-hosts.json")
     retained_dns = Path("/config/retained-dns.json")
@@ -508,6 +585,7 @@ def main():
     mode.add_argument("--enable", action="store_true")
     mode.add_argument("--verify-enable", action="store_true")
     mode.add_argument("--review-removal", action="store_true")
+    mode.add_argument("--review-rollback", action="store_true")
     args = parser.parse_args()
     signal.alarm(120)
     try:
@@ -517,6 +595,8 @@ def main():
             raise MigrationError("Invalid migration invocation")
         if args.review_removal:
             report = removal_review(Path("/data"), args.hostname)
+        elif args.review_rollback:
+            report = rollback_review(Path("/data"), args.hostname)
         elif args.verify_enable:
             report = recover_enablement(Path("/data"), args.hostname)
         elif args.enable:
@@ -530,6 +610,10 @@ def main():
         elif args.review_removal:
             print(f"Client DNS policy removal review: {report['hostname']}")
             print("Dependencies checked. Policy remains present; review only.")
+        elif args.review_rollback:
+            print(f"Client DNS rollback review: {report['hostname']}")
+            print(f"Original DNS name state: {report['original_dns_name_mode']}")
+            print(report["caveat"])
         else:
             print(f"Client DNS migration plan: {report['hostname']}")
             print(f"Fingerprint: {report['fingerprint']}")

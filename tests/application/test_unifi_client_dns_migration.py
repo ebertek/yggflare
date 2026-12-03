@@ -13,12 +13,15 @@ from unifi_client_dns_migration import (
     MigrationError,
     enable_preview,
     migration_report,
+    original_dns_name_mode,
     recover_enablement,
     removal_review,
+    rollback_review,
     run_enable,
     verification_binding,
     verified_pilots,
 )
+from unifi_client_dns_pilot import settings_digest
 from unifi_reconcile_plan import fingerprint, policy_fingerprint
 
 NAME = "device.example.net"
@@ -234,6 +237,112 @@ class MigrationTests(unittest.TestCase):
                 ],
                 check=False,
             )
+
+    def test_cli_dispatch_rollback_review(self):
+        with patch.object(cli.subprocess, "run") as process:
+            process.return_value.returncode = 0
+            self.assertEqual(
+                cli.main(
+                    ["unifi", "client-dns-migration-rollback-review", NAME, "--json"]
+                ),
+                0,
+            )
+            process.assert_called_once_with(
+                [
+                    cli.sys.executable,
+                    "/app/unifi_client_dns_migration.py",
+                    "--review-rollback",
+                    "--json",
+                    "--",
+                    NAME,
+                ],
+                check=False,
+            )
+
+    def test_reconstruct_original_dns_name_shape_without_exporting_settings(self):
+        current = {
+            **self.configurations[0],
+            "local_dns_record": NAME,
+            "local_dns_record_enabled": True,
+            "note": "fixture-private-note",
+        }
+        baseline = {**current, "local_dns_record_enabled": False}
+        del baseline["local_dns_record"]
+        for mode, before in (
+            ("omitted", baseline),
+            ("null", {**baseline, "local_dns_record": None}),
+            ("empty", {**baseline, "local_dns_record": ""}),
+            ("retained_hostname", {**baseline, "local_dns_record": NAME}),
+        ):
+            with self.subTest(mode=mode):
+                digest = settings_digest(before)
+                self.assertEqual(original_dns_name_mode(current, NAME, digest), mode)
+                with self.assertRaisesRegex(MigrationError, "cannot be uniquely"):
+                    original_dns_name_mode({**current, "note": "changed"}, NAME, digest)
+
+    def test_rollback_review_rechecks_bound_client_ledger_and_policy(self):
+        data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = data / MIGRATION_ENABLE_STATE
+        current = {
+            **self.configurations[0],
+            "local_dns_record": NAME,
+            "local_dns_record_enabled": True,
+        }
+        before = self.report()
+        declaration = fingerprint(self.entries[0])
+        state = {
+            "version": 1,
+            "hostname": NAME,
+            "target": self.live.target,
+            "address": IP,
+            "status": "verified",
+            "stage": "enabled_policy_retained",
+            "acknowledgement": "full",
+            "policy_digest": before["policy_digest"],
+            "pilot_fingerprint": before["pilot_fingerprint"],
+            "expected_settings_digest": before["expected_settings_digest"],
+            "before_settings_digest": before["before_settings_digest"],
+            "declaration_digest": declaration,
+            "verification_binding": verification_binding(
+                self.live, ID, declaration, self.ledger
+            ),
+        }
+        write(path, state)
+        context = (
+            self.live,
+            {**before, "before_settings_digest": settings_digest(current)},
+            ID,
+            declaration,
+            self.ledger,
+        )
+        with (
+            patch("unifi_client_dns_migration.load_context", return_value=context),
+            patch("unifi_client_dns_migration.load_ledger", return_value=self.ledger),
+            patch(
+                "unifi_client_dns_migration.all_rows", return_value=self.policies
+            ) as policies,
+            patch(
+                "unifi_client_dns_migration.get_client_configurations",
+                return_value=[current],
+            ) as configurations,
+        ):
+            report = rollback_review(data, NAME)
+            self.assertEqual(report["original_dns_name_mode"], "empty")
+            self.assertFalse(report["original_dns_enabled"])
+            self.assertTrue(report["policy_retained"])
+            self.assertFalse(report["rollback_authorized"])
+            self.assertNotIn(ID, str(report))
+            self.assertEqual(read(path), state)
+            configurations.return_value = [{**current, "note": "changed"}]
+            with self.assertRaisesRegex(MigrationError, "Client settings changed"):
+                rollback_review(data, NAME)
+            configurations.return_value = [current]
+            policies.return_value = []
+            with self.assertRaisesRegex(MigrationError, "evidence changed"):
+                rollback_review(data, NAME)
+            write(path, {**state, "status": "pending", "stage": "acknowledged"})
+            with self.assertRaisesRegex(MigrationError, "bound, verified enablement"):
+                rollback_review(data, NAME)
 
     def test_removal_review_requires_verified_bound_evidence_and_no_dependencies(self):
         data = Path(self.enterContext(tempfile.TemporaryDirectory()))

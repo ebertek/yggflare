@@ -213,18 +213,24 @@ time. It only updates the local journal on success. A changed input, an
 intent-only journal, or an older acknowledgement lacking the recovery
 binding requires operator review. Preserve the journal and existing policy.
 A verified `enabled_policy_retained` stage keeps both DNS backends active.
-Review the exact owned policy and its dependencies before planning removal:
+Review rollback evidence and policy dependencies while the policy is present:
 
 ```sh
+docker exec yggflare yggflare unifi client-dns-migration-rollback-review HOSTNAME --json
 docker exec yggflare yggflare unifi client-dns-migration-removal-review HOSTNAME --json
 ```
 
-This review requires the journal's verification binding and fresh matching
-client, policy, ownership and A/PTR evidence. It checks private inventory,
-Cloudflare, UniFi policies, Compose and Docker for aliases and dependencies.
-Keep the policy in place. The review includes the exact policy digest,
-configured policy TTL, and observed gateway A and PTR TTLs. Independent
-client DNS verification needs evidence after policy absence and cache expiry.
+Both reviews require the journal's verification binding and fresh matching
+client, policy, ownership and A/PTR evidence. The rollback review uses the
+original settings digest to distinguish an omitted, null, empty or retained
+DNS name with the original disabled flag. It leaves the policy and journal
+in place. Exact restoration needs a separately verified gateway write workflow.
+
+The removal review checks private inventory, Cloudflare, UniFi policies,
+Compose and Docker for aliases and dependencies. It includes the policy
+digest, configured policy TTL, and observed gateway A and PTR TTLs.
+Independent client DNS verification needs evidence after policy absence
+and cache expiry.
 
 ## Client DNS API compatibility pilot
 
