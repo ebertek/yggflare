@@ -245,6 +245,19 @@ replies are collected with all records still in place. Resolver independence,
 replacement of Cloudflare as a desired source, and retirement authorization
 remain separate prerequisites.
 
+Use the broader declaration source comparison to find exact static and
+Compose primary IPv4 declarations missing from Cloudflare, conflicting
+records, and scoped Cloudflare A records without an exact primary
+declaration.
+
+```sh
+docker exec yggflare yggflare unifi declaration-source-review --json
+```
+
+Declared aliases, companion addresses, retained DNS and conflicting PTR
+expectations remain visible for review. The comparison uses the current
+policy configuration and makes no live DNS queries.
+
 ## Client DNS API compatibility pilot
 
 The legacy client configuration endpoint has been observed to accept a

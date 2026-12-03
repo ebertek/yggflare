@@ -53,6 +53,75 @@ def observe(_gateway, _name, kind):
 
 
 class CutoverReviewTest(unittest.TestCase):
+    def test_declaration_only_name_has_shadow_policy_but_no_cloudflare_evidence(self):
+        result = cutover.declaration_review(
+            live([]),
+            POLICIES,
+            [{"hostname": NAME, "ipv4": ADDRESS}],
+            [],
+            {(NAME, ADDRESS)},
+        )
+        self.assertEqual(result["counts"], {"missing_cloudflare_dns": 1})
+        (row,) = result["rows"]
+        self.assertEqual(row["declaration_source"], "static_inventory")
+        self.assertIsNone(row["current_policy_status"])
+        self.assertEqual(row["declaration_policy_status"], "matched")
+        self.assertEqual(row["reverse_status"], "no_cloudflare_expectation")
+
+    def test_coverage_reports_shared_alias_companion_and_retained_dependencies(self):
+        alias = {**PRIMARY, "id": "2" * 32, "name": ALIAS, "tags": []}
+        companion = "10.4.21.15"
+        entries = [
+            {
+                "hostname": NAME,
+                "ipv4": ADDRESS,
+                "aliases": [ALIAS],
+                "additional_ipv4": [companion],
+            }
+        ]
+        retained = [
+            {"hostname": ALIAS, "type": "A", "content": ADDRESS},
+            {"hostname": "absent.ygg.nu", "type": "MX"},
+        ]
+        result = cutover.declaration_review(
+            live([PRIMARY, alias]), POLICIES, entries, retained, {(NAME, ADDRESS)}
+        )
+        rows = {row["hostname"]: row for row in result["rows"]}
+        self.assertEqual(rows[NAME]["status"], "matching_cloudflare_a")
+        self.assertCountEqual(
+            rows[NAME]["dependency_flags"],
+            ["declared_alias", "declared_companion", "retained_dns"],
+        )
+        self.assertEqual(rows[NAME]["reverse_status"], "dependencies_require_review")
+        self.assertEqual(rows[ALIAS]["status"], "no_exact_primary")
+        self.assertIsNone(rows[ALIAS]["declared_address"])
+        self.assertEqual(result["retained_dns_present"], 1)
+        self.assertEqual(result["retained_dns_declared"], 2)
+
+    def test_non_a_conflict_and_cloudflare_only_record_are_visible(self):
+        record = {**PRIMARY, "type": "CNAME", "content": ALIAS}
+        alias = {**PRIMARY, "id": "2" * 32, "name": ALIAS}
+        result = cutover.declaration_review(
+            live([record, alias]), POLICIES, [], [], {(NAME, ADDRESS)}
+        )
+        rows = {row["hostname"]: row for row in result["rows"]}
+        self.assertEqual(rows[NAME]["status"], "cloudflare_dns_conflict")
+        self.assertEqual(rows[NAME]["declaration_source"], "compose")
+        self.assertEqual(rows[ALIAS]["status"], "no_exact_primary")
+        self.assertEqual(rows[ALIAS]["current_canonical_hostname"], ALIAS)
+        self.assertEqual(rows[ALIAS]["cloudflare_addresses"], [ADDRESS])
+
+    def test_coverage_cli_has_no_hostname(self):
+        with patch.object(cli.subprocess, "run") as child:
+            child.return_value.returncode = 0
+            self.assertEqual(
+                cli.main(["unifi", "declaration-source-review", "--json"]), 0
+            )
+        self.assertEqual(
+            child.call_args.args[0][-3:],
+            ["/app/unifi_cloudflare_cutover.py", "--json", "--declarations"],
+        )
+
     def test_removing_the_source_hides_the_name_despite_live_policy_and_dns(self):
         result = cutover.review(
             live([PRIMARY]),
