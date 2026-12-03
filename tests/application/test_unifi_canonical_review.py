@@ -3,10 +3,11 @@
 import ipaddress
 import sys
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import cli
-from unifi_canonical_review import review
+from unifi_canonical_review import declaration_review, review
 from unifi_dns import CANONICAL_TAG, plan
 from unifi_dns_verify import verify
 
@@ -42,6 +43,89 @@ def observe(comparison, gateway):
 
 
 class CanonicalReviewTests(unittest.TestCase):
+    def test_declared_alias_and_companion_queries_stay_within_exact_group(self):
+        extra = "192.168.10.24"
+        entries = [
+            {
+                "hostname": PRIMARY,
+                "ipv4": ADDRESS,
+                "aliases": [ALIAS],
+                "additional_ipv4": [extra],
+            },
+            {
+                "hostname": f"other.{ZONE}",
+                "ipv4": "192.168.10.25",
+                "additional_ipv4": [extra],
+            },
+        ]
+        replies = Mock(
+            side_effect=[
+                ("answered", [extra, ADDRESS]),
+                ("answered", [PRIMARY + "."]),
+                ("answered", [PRIMARY + "."]),
+                ("timeout", []),
+            ]
+        )
+        live = SimpleNamespace(
+            config=(GATEWAY,), comparison=plan([record(PRIMARY)], [], ZONE, LAN)
+        )
+        report = declaration_review(
+            live, entries, {(PRIMARY, ADDRESS)}, PRIMARY, replies
+        )
+        self.assertEqual(report["forward"], "matched")
+        self.assertEqual(report["aliases"], [{"hostname": ALIAS, "cname": "matched"}])
+        first, companion = report["addresses"]
+        self.assertEqual(first["ptr"], "matched")
+        self.assertFalse(first["shared_address_evidence"])
+        self.assertEqual(companion["ptr"], "timeout")
+        self.assertTrue(companion["shared_address_evidence"])
+        self.assertEqual(
+            [call.args for call in replies.call_args_list],
+            [
+                (GATEWAY, PRIMARY + ".", "A"),
+                (GATEWAY, ALIAS + ".", "CNAME"),
+                (GATEWAY, ipaddress.IPv4Address(ADDRESS).reverse_pointer + ".", "PTR"),
+                (GATEWAY, ipaddress.IPv4Address(extra).reverse_pointer + ".", "PTR"),
+            ],
+        )
+
+    def test_incomplete_or_out_of_scope_declaration_sends_no_queries(self):
+        live = SimpleNamespace(
+            config=(GATEWAY,), comparison=plan([record(PRIMARY)], [], ZONE, LAN)
+        )
+        entry = {"hostname": PRIMARY, "ipv4": ADDRESS, "aliases": [ALIAS]}
+        replies = Mock()
+        for selected, declaration, exact in (
+            (ALIAS, entry, {(PRIMARY, ADDRESS)}),
+            (PRIMARY, entry, set()),
+            (PRIMARY, {**entry, "retired": True}, {(PRIMARY, ADDRESS)}),
+            (
+                PRIMARY,
+                {**entry, "additional_ipv4": ["192.168.11.20"]},
+                {(PRIMARY, ADDRESS)},
+            ),
+        ):
+            with self.subTest(selected=selected, declaration=declaration):
+                with self.assertRaises(ValueError):
+                    declaration_review(live, [declaration], exact, selected, replies)
+        replies.assert_not_called()
+
+    def test_cli_selects_declared_group(self):
+        with patch.object(cli.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(
+                cli.main(["unifi", "alias-companion-review", PRIMARY, "--json"]), 0
+            )
+            run.assert_called_once_with(
+                [
+                    sys.executable,
+                    "/app/unifi_canonical_review.py",
+                    f"--declared-host={PRIMARY}",
+                    "--json",
+                ],
+                check=False,
+            )
+
     def test_exact_declaration_suggests_tag_but_preserves_conflicting_evidence(self):
         comparison = plan([record(PRIMARY), record(ALIAS)], [], ZONE, LAN)
         report = review(comparison, GATEWAY, {(PRIMARY, ADDRESS)}, observe)

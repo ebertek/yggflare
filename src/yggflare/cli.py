@@ -45,6 +45,7 @@ def main(argv=None):
             "plan",
             "reconcile-plan",
             "canonical-review",
+            "alias-companion-review",
             "cloudflare-cutover-review",
             "declaration-source-review",
             "client-dns-review",
@@ -366,6 +367,17 @@ def main(argv=None):
         if args.argument or args.approval or args.max_operations or args.details:
             parser.error("unifi canonical-review accepts only --json")
         command = [sys.executable, "/app/unifi_canonical_review.py"]
+        if args.json:
+            command.append("--json")
+        return subprocess.run(command, check=False).returncode
+    if args.component == "unifi" and args.operation == "alias-companion-review":
+        if not args.argument or args.approval or args.max_operations or args.details:
+            parser.error("unifi alias-companion-review requires HOSTNAME [--json]")
+        command = [
+            sys.executable,
+            "/app/unifi_canonical_review.py",
+            f"--declared-host={args.argument}",
+        ]
         if args.json:
             command.append("--json")
         return subprocess.run(command, check=False).returncode
