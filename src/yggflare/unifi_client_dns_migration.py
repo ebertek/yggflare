@@ -33,7 +33,9 @@ from unifi_inventory import mac
 from unifi_reconcile_plan import fingerprint, load_live, policy_fingerprint
 from yggflare_env import getenv
 
+
 MIGRATION_ENABLE_STATE = "unifi-client-dns-migration-enable.json"
+ACKNOWLEDGEMENTS = ("full", "partial", "empty")
 
 
 class MigrationError(ValueError):
@@ -47,7 +49,7 @@ def verified_pilots(compatibility, enablement, target):
             state.get("target") != target
             or state.get("status") != "verified"
             or state.get("stage") != "verified"
-            or state.get("acknowledgement") not in {"full", "partial", "empty"}
+            or state.get("acknowledgement") not in ACKNOWLEDGEMENTS
             or not DIGEST.fullmatch(str(state.get("fingerprint", "")))
         ):
             raise MigrationError("Verified client DNS pilot evidence is required")
@@ -272,6 +274,63 @@ def enable_preview(data, selected):
     return live, report, identifier, declaration, ledger
 
 
+def verification_binding(live, identifier, declaration, ledger):
+    return fingerprint(
+        {
+            "target": live.target,
+            "inputs": live.inputs,
+            "client": identifier,
+            "declaration": declaration,
+            "ownership": ledger,
+        }
+    )
+
+
+def verify_enablement(data, path, state):
+    """Recheck acknowledged enablement using only live reads and the journal."""
+    live, report, identifier, declaration, ledger = load_context(
+        data, state["hostname"], enabled=True
+    )
+    if (
+        state["target"] != live.target
+        or state["verification_binding"]
+        != verification_binding(live, identifier, declaration, ledger)
+        or state["address"] != report["address"]
+        or state["policy_digest"] != report["policy_digest"]
+        or state["pilot_fingerprint"] != report["pilot_fingerprint"]
+        or state["expected_settings_digest"] != report["before_settings_digest"]
+    ):
+        raise MigrationError("Enablement verification failed; preserve existing policy")
+    write(
+        path,
+        {**state, "status": "verified", "stage": "enabled_policy_retained"},
+        durable=True,
+    )
+    return (
+        "Client DNS enabled and verified; owned policy retained (migration incomplete)"
+    )
+
+
+def recover_enablement(data, selected):
+    """Resume verification of a recorded acknowledgement without replaying the PUT."""
+    path = data / MIGRATION_ENABLE_STATE
+    with (data / "unifi-apply.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        state = read(path)
+        if (
+            hostname(selected) != selected
+            or state.get("hostname") != selected
+            or state.get("status") != "pending"
+            or state.get("stage") != "acknowledged"
+            or state.get("acknowledgement") not in ACKNOWLEDGEMENTS
+            or not DIGEST.fullmatch(str(state.get("verification_binding", "")))
+        ):
+            raise MigrationError(
+                "Recovery requires a matching acknowledged journal with bound evidence"
+            )
+        return verify_enablement(data, path, state)
+
+
 def run_enable(data, selected, approval=None):
     if approval is None:
         return enable_preview(data, selected)[1]
@@ -305,6 +364,9 @@ def run_enable(data, selected, approval=None):
             "before_settings_digest": report["before_settings_digest"],
             "expected_settings_digest": report["expected_settings_digest"],
             "declaration_digest": declaration,
+            "verification_binding": verification_binding(
+                live, identifier, declaration, ledger
+            ),
             "status": "pending",
             "stage": "intent",
         }
@@ -317,26 +379,7 @@ def run_enable(data, selected, approval=None):
             ) from error
         state["stage"] = "acknowledged"
         write(path, state, durable=True)
-        refreshed, checked, current_id, current_declaration, current_ledger = (
-            load_context(data, selected, enabled=True)
-        )
-        if (
-            refreshed.target != live.target
-            or refreshed.inputs != live.inputs
-            or current_id != identifier
-            or current_declaration != declaration
-            or current_ledger != ledger
-            or checked["before_settings_digest"] != report["expected_settings_digest"]
-            or checked["policy_digest"] != report["policy_digest"]
-            or checked["pilot_fingerprint"] != report["pilot_fingerprint"]
-        ):
-            raise MigrationError(
-                "Enablement verification failed; preserve existing policy"
-            )
-        state["status"] = "verified"
-        state["stage"] = "enabled_policy_retained"
-        write(path, state, durable=True)
-        return "Client DNS enabled and verified; owned policy retained (migration incomplete)"
+        return verify_enablement(data, path, state)
 
 
 def main():
@@ -344,17 +387,22 @@ def main():
     parser.add_argument("hostname")
     parser.add_argument("fingerprint", nargs="?")
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--enable", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--enable", action="store_true")
+    mode.add_argument("--verify-enable", action="store_true")
     args = parser.parse_args()
     signal.alarm(120)
     try:
-        if args.fingerprint and (not args.enable or args.json):
+        if (args.fingerprint and (not args.enable or args.json)) or (
+            args.verify_enable and args.json
+        ):
             raise MigrationError("Invalid migration invocation")
-        report = (
-            run_enable(Path("/data"), args.hostname, args.fingerprint)
-            if args.enable
-            else run(args.hostname)
-        )
+        if args.verify_enable:
+            report = recover_enablement(Path("/data"), args.hostname)
+        elif args.enable:
+            report = run_enable(Path("/data"), args.hostname, args.fingerprint)
+        else:
+            report = run(args.hostname)
         if isinstance(report, str):
             print(report)
         elif args.json:
@@ -365,7 +413,7 @@ def main():
             print(report["caveat"])
         return 0
     except MigrationError as error:
-        print(f"Client DNS migration preflight blocked: {error}.", file=sys.stderr)
+        print(f"Client DNS migration blocked: {error}.", file=sys.stderr)
         return 2
     except (
         OSError,

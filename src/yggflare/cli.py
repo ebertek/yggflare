@@ -50,6 +50,7 @@ def main(argv=None):
             "client-dns-migration-plan",
             "client-dns-migration-enable-plan",
             "client-dns-migration-enable-apply",
+            "client-dns-migration-enable-verify",
             "client-dns-pilot-plan",
             "client-dns-pilot-apply",
             "client-dns-enable-plan",
@@ -306,22 +307,26 @@ def main(argv=None):
         "client-dns-migration-plan",
         "client-dns-migration-enable-plan",
         "client-dns-migration-enable-apply",
+        "client-dns-migration-enable-verify",
     }:
         applying = args.operation.endswith("-apply")
+        verifying = args.operation.endswith("-verify")
         if (
             not args.argument
             or applying != (args.approval is not None)
             or (applying and not re.fullmatch(r"[0-9a-f]{64}", args.approval))
             or args.max_operations
             or args.details
-            or (applying and args.json)
+            or ((applying or verifying) and args.json)
         ):
             parser.error(
                 "Client DNS migration requires HOSTNAME; enable apply also requires "
                 "SHA-256 FINGERPRINT"
             )
         command = [sys.executable, "/app/unifi_client_dns_migration.py"]
-        if args.operation.startswith("client-dns-migration-enable-"):
+        if verifying:
+            command.append("--verify-enable")
+        elif args.operation.startswith("client-dns-migration-enable-"):
             command.append("--enable")
         if args.json:
             command.append("--json")

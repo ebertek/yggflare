@@ -192,7 +192,18 @@ the mounted secret, shared writer lock, fresh exact evidence and a durable
 private `/data/unifi-client-dns-migration-enable.json` journal. It sends
 only the two DNS fields, verifies the expected client configuration and
 unchanged ownership/policy with A/PTR, and retains the existing policy.
-If verification fails, inspect the journal; do not retry or remove it.
+If readback fails after the journal records an acknowledgement, recheck
+with the same hostname:
+
+```sh
+docker exec yggflare yggflare unifi client-dns-migration-enable-verify HOSTNAME
+```
+
+Verification repeats the fresh reads under the shared lock. It requires the
+same client, declaration, pilot, policy and ownership evidence bound at apply
+time. It only updates the local journal on success. A changed input, an
+intent-only journal, or an older acknowledgement lacking the recovery
+binding requires operator review. Preserve the journal and existing policy.
 A verified `enabled_policy_retained` stage is not a completed migration.
 Independent post-removal verification and recovery require a separate
 guarded workflow. No policy deletion or scheduler changes are included.

@@ -13,6 +13,7 @@ from unifi_client_dns_migration import (
     MigrationError,
     enable_preview,
     migration_report,
+    recover_enablement,
     run_enable,
     verified_pilots,
 )
@@ -185,6 +186,18 @@ class MigrationTests(unittest.TestCase):
         second["status"] = "pending"
         with self.assertRaises(MigrationError):
             verified_pilots(first, second, "target")
+        second["status"] = "verified"
+        with self.assertRaisesRegex(MigrationError, "Verified client DNS pilot"):
+            verified_pilots(first, second, "different-target")
+        second["compatibility_fingerprint"] = "e" * 64
+        with self.assertRaisesRegex(MigrationError, "inconsistent"):
+            verified_pilots(first, second, "target")
+
+    def test_modified_owned_policy_blocks_preflight(self):
+        self.policies[0]["ttlSeconds"] += 1
+        self.live.policies_id = policy_fingerprint(self.policies)
+        with self.assertRaisesRegex(MigrationError, "prerequisites are incomplete"):
+            self.report()
 
     def test_cli_dispatch(self):
         with patch.object(cli.subprocess, "run") as process:
@@ -203,8 +216,74 @@ class MigrationTests(unittest.TestCase):
                 check=False,
             )
 
+    def test_cli_dispatch_recovery(self):
+        with patch.object(cli.subprocess, "run") as process:
+            process.return_value.returncode = 0
+            self.assertEqual(
+                cli.main(["unifi", "client-dns-migration-enable-verify", NAME]), 0
+            )
+            process.assert_called_once_with(
+                [
+                    cli.sys.executable,
+                    "/app/unifi_client_dns_migration.py",
+                    "--verify-enable",
+                    "--",
+                    NAME,
+                ],
+                check=False,
+            )
+
     def context(self):
         return self.live, self.report(), ID, "declaration", self.ledger
+
+    def test_recover_acknowledged_enablement_without_replay(self):
+        before = self.context()
+        after = (
+            self.live,
+            {
+                **before[1],
+                "before_settings_digest": before[1]["expected_settings_digest"],
+            },
+            ID,
+            "declaration",
+            self.ledger,
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp)
+            path = data / MIGRATION_ENABLE_STATE
+            with (
+                patch(
+                    "unifi_client_dns_migration.load_context", return_value=before
+                ) as load,
+                patch(
+                    "unifi_client_dns_migration.getenv",
+                    return_value="/run/secrets/unifi_api_key",
+                ),
+                patch(
+                    "unifi_client_dns_migration.get_client_configurations",
+                    return_value=self.configurations,
+                ),
+                patch(
+                    "unifi_client_dns_migration.put_same_value", return_value="partial"
+                ) as put,
+            ):
+                approval = enable_preview(data, NAME)[1]["fingerprint"]
+                load.side_effect = [before, OSError("readback unavailable")]
+                with self.assertRaises(OSError):
+                    run_enable(data, NAME, approval)
+                pending = read(path)
+                self.assertEqual(pending["stage"], "acknowledged")
+                load.side_effect = None
+                load.return_value = (*after[:3], "changed declaration", after[4])
+                with self.assertRaisesRegex(MigrationError, "verification failed"):
+                    recover_enablement(data, NAME)
+                self.assertEqual(read(path), pending)
+                load.return_value = after
+                self.assertIn("owned policy retained", recover_enablement(data, NAME))
+                self.assertEqual(read(path)["status"], "verified")
+                with self.assertRaises(MigrationError):
+                    recover_enablement(data, NAME)
+                put.assert_called_once()
 
     def test_enablement_keeps_policy_and_journals(self):
         before = self.context()
@@ -296,6 +375,8 @@ class MigrationTests(unittest.TestCase):
                 with self.assertRaises(OSError):
                     run_enable(data, NAME, approval)
                 self.assertEqual(read(data / MIGRATION_ENABLE_STATE)["stage"], "intent")
+                with self.assertRaisesRegex(MigrationError, "acknowledged journal"):
+                    recover_enablement(data, NAME)
                 with self.assertRaises(MigrationError):
                     run_enable(data, NAME, approval)
                 put.assert_called_once()
