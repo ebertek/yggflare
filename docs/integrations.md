@@ -75,6 +75,18 @@ record. A suggestion is not a DNS write plan. This command makes no
 changes; shared-address creates remain excluded from automatic and
 manual apply pending validation of gateway behaviour.
 
+For one active static entry with declared aliases or companion addresses:
+
+```sh
+docker exec yggflare yggflare unifi alias-companion-review HOSTNAME --json
+```
+
+The review compares the gateway A answer with the declared primary and all
+companions, checks each declared alias with a direct CNAME query, and checks
+PTR for each address. It reports shared-address declarations independently
+of current replies. The gateway may source those replies from multiple
+backends, so the review leaves policy and ownership unchanged.
+
 ## Verify gateway DNS replies
 
 ```sh
