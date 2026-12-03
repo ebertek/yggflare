@@ -20,7 +20,7 @@ from cloudflare_api import CloudflareError
 from cloudflare_docker_dns import canonical_name, scoped_address
 from discord_embed import embed_payload, inline_code
 from discord_webhook import read_webhook
-from job_status import DNS_VERIFICATION_PENDING_EXIT
+from job_status import DNS_VERIFICATION_PENDING_EXIT, UNIFI_NO_ELIGIBLE_CREATES
 from traefik_inventory import read, write
 from unifi_api import (
     MAX_ROWS,
@@ -634,7 +634,7 @@ def run(data, selected="", approval="", *, automatic=False):
                 replace(live, comparison={**live.comparison, "rows": eligible})
             )
             if not report["operations"]:
-                return "No eligible declared UniFi creates"
+                return UNIFI_NO_ELIGIBLE_CREATES
         else:
             report = review(live, selected)
             if not hmac.compare_digest(report["fingerprint"], approval):

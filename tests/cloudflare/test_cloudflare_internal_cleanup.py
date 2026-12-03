@@ -1,7 +1,9 @@
 """Guarded internal DNS retirement never replays ambiguous deletion."""
 
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -9,9 +11,11 @@ from cloudflare_api import CloudflareError
 from cloudflare_internal_cleanup import (
     JOURNAL,
     MAX_GAP,
+    CleanupProgress,
     candidates,
     disabled,
     load_state,
+    main,
     observe,
     run_cleanup,
     save_state,
@@ -69,7 +73,7 @@ class InternalCleanupTests(unittest.TestCase):
         )
         self.notice = self.enterContext(patch("cloudflare_internal_cleanup.notice"))
 
-    def run_cycle(self, now=NOW, notify=False):
+    def run_cycle(self, now=NOW, notify=False, progress=None):
         return run_cleanup(
             self.client,
             self.data,
@@ -78,6 +82,7 @@ class InternalCleanupTests(unittest.TestCase):
             1,
             notify=notify,
             clock=lambda: now,
+            progress=progress,
         )
 
     def ready(self):
@@ -150,15 +155,37 @@ class InternalCleanupTests(unittest.TestCase):
 
     def test_lost_acknowledgement_never_replayed(self):
         self.ready()
+        progress = CleanupProgress()
         self.client.delete_dns_record.side_effect = CloudflareError("timeout")
         with self.assertRaises(CloudflareError):
-            self.run_cycle()
+            self.run_cycle(progress=progress)
+        self.assertEqual(progress.stage, "deletion acknowledgement")
         self.assertEqual(load_state(self.data)["pending"]["phase"], "intent")
         with self.assertRaisesRegex(ValueError, "Unknown"):
-            self.run_cycle()
+            self.run_cycle(progress=progress)
+        self.assertEqual(progress.stage, "pending deletion recovery")
         self.client.delete_dns_record.assert_called_once()
         self.assertEqual(load_registry(self.data)["records"], {ID: ENTRY})
         self.notice.assert_not_called()
+
+    def test_main_reports_stage_without_exception_details(self):
+        self.review.side_effect = CloudflareError("private API diagnostics")
+        with (
+            patch("cloudflare_internal_cleanup.Path", wraps=Path) as path,
+            patch("cloudflare_internal_cleanup.boolean_setting", return_value=True),
+            patch("cloudflare_internal_cleanup.api_token", return_value="fixture"),
+            patch(
+                "cloudflare_internal_cleanup.CloudflareWriter", return_value=self.client
+            ),
+            patch("cloudflare_internal_cleanup.cloudflare_settings", return_value={}),
+            redirect_stderr(io.StringIO()) as output,
+        ):
+            path.side_effect = lambda value: (
+                self.data if value == "/data" else Path(value)
+            )
+            self.assertEqual(main(), 2)
+        self.assertIn("blocked during live evidence review", output.getvalue())
+        self.assertNotIn("private API diagnostics", output.getvalue())
 
     def test_acknowledged_but_unverified_recovers_without_delete(self):
         self.ready()

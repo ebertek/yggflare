@@ -371,7 +371,10 @@ Manual approval remains available.
 
 The `unifi_apply` job creates at most one policy per invocation. Its independent
 interval defaults to 60 seconds (30–3600 configurable). Pending verification
-uses a 30-second retry interval. Other collectors keep their existing schedules.
+uses a 30-second retry interval. Consecutive successful cycles with no work
+and no diagnostics log the first result and repeat it at most every 15 minutes.
+Job status still records every run. Pending verification, warnings and failures
+are logged immediately.
 An unresolved journal entry blocks further writes. Owned policy repair
 requires manual approval; retirement requires a separate opt-in.
 

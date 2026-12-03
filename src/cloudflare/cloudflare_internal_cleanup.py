@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -36,6 +37,13 @@ from yggflare_env import getenv
 JOURNAL = "internal-dns-retirement.json"
 MAX_GAP = 8 * 3600
 CANDIDATE = "candidate_review_only"
+
+
+@dataclass
+class CleanupProgress:
+    """Track a fixed diagnostic stage without recording private evidence."""
+
+    stage: str = "configuration"
 
 
 def scope_for(bound, external_zone):
@@ -289,22 +297,37 @@ def complete_pending(client, data, settings, state, *, notify=False):
 
 
 def run_cleanup(
-    client, data, settings, grace, budget, *, notify=False, clock=time.time
+    client,
+    data,
+    settings,
+    grace,
+    budget,
+    *,
+    notify=False,
+    clock=time.time,
+    progress=None,
 ):
     """Serialize review, grace tracking, one exact-ID write and recovery."""
     data = Path(data)
+    if progress is None:
+        progress = CleanupProgress()
     if not 1 <= budget <= 10 or not 24 * 3600 <= grace <= 720 * 3600:
         raise ValueError("Invalid internal retirement grace or batch")
+    progress.stage = "writer lock"
     with locked_registry(data):
         state = None
         try:
+            progress.stage = "retirement journal read"
             if journal_path(data).exists():
                 state = load_state(data)
                 if state["pending"] is not None:
                     # Even a successful recovery must not share a deletion cycle.
+                    progress.stage = "pending deletion recovery"
                     complete_pending(client, data, settings, state, notify=notify)
                     return 0
+            progress.stage = "live evidence review"
             report, bound, external, owned = fresh_review(client, data, settings)
+            progress.stage = "ownership and scope validation"
             scope = scope_for(bound, external)
             if not (data / REGISTRY_FILE).is_file():
                 if state is not None:
@@ -313,12 +336,14 @@ def run_cleanup(
                 return 0
             state = load_state(data, scope)
             current = candidates(report, owned)
+            progress.stage = "grace observation"
             state["observations"], eligible = observe(
                 state["observations"], current, clock(), grace
             )
             save_state(data, state)
             completed = 0
             for identifier in eligible[:budget]:
+                progress.stage = "candidate revalidation"
                 entry = current[identifier]
                 fresh, actual, external, owned = fresh_review(
                     client, data, settings, entry["hostname"]
@@ -335,17 +360,21 @@ def run_cleanup(
                 )
                 if identifier not in still_eligible:
                     raise ValueError("Internal retirement grace evidence changed")
+                progress.stage = "deletion intent persistence"
                 state["observations"].pop(identifier)
                 state["pending"] = {"entry": entry, "phase": "intent"}
                 save_state(data, state)
+                progress.stage = "deletion acknowledgement"
                 acknowledged = client.delete_dns_record(bound["zone"], identifier)
                 if (
                     not isinstance(acknowledged, dict)
                     or acknowledged.get("id") != identifier
                 ):
                     raise ValueError("Internal DNS DELETE acknowledgement invalid")
+                progress.stage = "acknowledgement persistence"
                 state["pending"]["phase"] = "acknowledged"
                 save_state(data, state)
+                progress.stage = "post-delete verification"
                 complete_pending(client, data, settings, state, notify=notify)
                 completed += 1
             if not completed:
@@ -354,10 +383,13 @@ def run_cleanup(
         except Exception:
             # Failed evidence cannot extend grace. Preserve any durable write intent.
             if state is not None:
+                failed_stage = progress.stage
+                progress.stage = "failed-cycle grace reset"
                 saved = load_state(data) if journal_path(data).exists() else None
                 if saved is not None:
                     saved["observations"] = {}
                     save_state(data, saved)
+                progress.stage = failed_stage
             raise
 
 
@@ -381,8 +413,10 @@ def boolean_setting(name):
 
 def main():
     data = Path("/data")
+    progress = CleanupProgress()
     try:
         if not boolean_setting("YGGFLARE_CLOUDFLARE_INTERNAL_AUTO_CLEANUP"):
+            progress.stage = "disabled-mode journal review"
             disabled(data)
             return 0
         if not boolean_setting("YGGFLARE_CLOUDFLARE_AUTO_APPLY"):
@@ -397,6 +431,7 @@ def main():
             grace * 3600,
             budget,
             notify=notify,
+            progress=progress,
         )
         return 0
     except (
@@ -410,7 +445,8 @@ def main():
         subprocess.SubprocessError,
     ):
         print(
-            "ERROR: Internal DNS retirement blocked; review journal and live evidence.",
+            f"ERROR: Internal DNS retirement blocked during {progress.stage}; "
+            "review journal and live evidence.",
             file=sys.stderr,
         )
         return 2

@@ -141,6 +141,49 @@ class ControllerTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 controller.run([sys.executable, "/app/other.py"])
 
+    def test_scheduled_unifi_limits_only_clean_no_op_logs(self):
+        state = controller.UniFiNoopLog()
+        command = [sys.executable, "/app/unifi_apply.py", "--automatic"]
+        message = controller.UNIFI_NO_ELIGIBLE_CREATES
+        with (
+            patch.object(controller, "log") as log,
+            patch.object(controller.time, "monotonic", return_value=1000) as clock,
+            patch.object(controller.subprocess, "Popen") as process,
+        ):
+            child = process.return_value.__enter__.return_value
+            child.stdout = [message + "\n"]
+            child.wait.return_value = 0
+            self.assertEqual(controller.run(command, unifi_noop_log=state), 0)
+            log.assert_called_once_with("info", "integration", message, exit_code=0)
+
+            log.reset_mock()
+            clock.return_value += 60
+            self.assertEqual(controller.run(command, unifi_noop_log=state), 0)
+            log.assert_not_called()
+            clock.return_value = 1000 + controller.UNIFI_NOOP_LOG_INTERVAL
+            self.assertEqual(controller.run(command, unifi_noop_log=state), 0)
+            log.assert_called_once_with("info", "integration", message, exit_code=0)
+
+            log.reset_mock()
+            child.stdout = [message + "\n", "Notification was not confirmed.\n"]
+            self.assertEqual(controller.run(command, unifi_noop_log=state), 0)
+            self.assertIn(
+                "Notification was not confirmed.",
+                [call.args[2] for call in log.call_args_list],
+            )
+            self.assertIsNone(state.last)
+
+            child.stdout = [message + "\n"]
+            child.wait.return_value = 2
+            with self.assertRaises(RuntimeError):
+                controller.run(command, unifi_noop_log=state)
+            self.assertEqual(log.call_args.args[0], "error")
+
+            child.wait.return_value = controller.DNS_VERIFICATION_PENDING_EXIT
+            with self.assertRaises(controller.JobPending):
+                controller.run(command, unifi_noop_log=state)
+            self.assertIn("pending DNS verification", log.call_args.args[2])
+
     def test_unifi_apply_interval_validates_bounds(self):
         name = "YGGFLARE_UNIFI_APPLY_INTERVAL_SECONDS"
         self.assertEqual(controller.unifi_apply_interval({}), 60)
@@ -163,7 +206,8 @@ class ControllerTests(unittest.TestCase):
         ):
             self.assertEqual(controller.run_unifi_apply(60), 30)
             run.assert_called_once_with(
-                [sys.executable, "/app/unifi_apply.py", "--automatic"]
+                [sys.executable, "/app/unifi_apply.py", "--automatic"],
+                unifi_noop_log=None,
             )
             log.assert_not_called()
             jobs = json.loads((Path(folder) / "job-status.json").read_text())
