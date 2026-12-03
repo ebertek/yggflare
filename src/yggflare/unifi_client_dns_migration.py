@@ -288,10 +288,15 @@ def verification_binding(live, identifier, declaration, ledger):
     )
 
 
-def check_enabled_context(data, state):
-    """Recheck the live client, retained policy and original enablement evidence."""
+def check_migration_context(data, state, *, enabled):
+    """Recheck the client and retained policy against the bound enablement."""
     live, report, identifier, declaration, ledger = load_context(
-        data, state["hostname"], enabled=True
+        data, state["hostname"], enabled=enabled
+    )
+    expected_current = (
+        state["expected_settings_digest"]
+        if enabled
+        else state["before_settings_digest"]
     )
     if (
         state["target"] != live.target
@@ -301,15 +306,16 @@ def check_enabled_context(data, state):
         or state["declaration_digest"] != declaration
         or state["policy_digest"] != report["policy_digest"]
         or state["pilot_fingerprint"] != report["pilot_fingerprint"]
-        or state["expected_settings_digest"] != report["before_settings_digest"]
+        or expected_current != report["before_settings_digest"]
+        or state["expected_settings_digest"] != report["expected_settings_digest"]
     ):
-        raise MigrationError("Enablement verification failed; preserve existing policy")
+        raise MigrationError("Migration verification failed; preserve existing policy")
     return live, report, identifier, declaration, ledger
 
 
 def verify_enablement(data, path, state):
     """Verify an acknowledged enablement and advance only its local journal."""
-    check_enabled_context(data, state)
+    check_migration_context(data, state, enabled=True)
     write(
         path,
         {**state, "status": "verified", "stage": "enabled_policy_retained"},
@@ -341,7 +347,7 @@ def original_dns_name_mode(current, selected, digest):
         **current,
         "local_dns_record_enabled": False,
     }
-    without_name.pop("local_dns_record")
+    without_name.pop("local_dns_record", None)
     candidates = {
         "omitted": without_name,
         "null": {**without_name, "local_dns_record": None},
@@ -360,23 +366,23 @@ def original_dns_name_mode(current, selected, digest):
     return matches[0]
 
 
-def rollback_review(data, selected):
-    """Review exact pre-enablement settings while the verified policy is present."""
+def rollback_context(data, selected, *, enabled):
+    """Re-read the exact client and journal before reporting rollback evidence."""
     path = data / MIGRATION_ENABLE_STATE
     state = verified_enablement_state(path, selected)
-    live, evidence, identifier, _, ledger = check_enabled_context(data, state)
     if not DIGEST.fullmatch(str(state.get("before_settings_digest", ""))):
         raise MigrationError("Enablement journal lacks an original settings digest")
+    live, evidence, identifier, _, ledger = check_migration_context(
+        data, state, enabled=enabled
+    )
     configurations = get_client_configurations(live.config, live.key, live.site)
     matches = [row for row in configurations if row.get("_id") == identifier]
     if (
         len(matches) != 1
-        or matches[0].get("local_dns_record_enabled") is not True
-        or matches[0].get("local_dns_record") != selected
+        or matches[0].get("local_dns_record_enabled") is not enabled
         or settings_digest(matches[0]) != evidence["before_settings_digest"]
     ):
         raise MigrationError("Client settings changed during rollback review")
-    mode = original_dns_name_mode(matches[0], selected, state["before_settings_digest"])
     if (
         read(path) != state
         or load_ledger(data / "unifi-ownership.json", live.target) != ledger
@@ -384,6 +390,13 @@ def rollback_review(data, selected):
         != live.policies_id
     ):
         raise MigrationError("Migration evidence changed during rollback review")
+    return live, evidence, matches[0], state
+
+
+def rollback_review(data, selected):
+    """Review exact pre-enablement settings while the verified policy is present."""
+    live, evidence, client, state = rollback_context(data, selected, enabled=True)
+    mode = original_dns_name_mode(client, selected, state["before_settings_digest"])
     result = {
         "mode": "read_only_client_dns_migration_rollback_review",
         "hostname": selected,
@@ -407,11 +420,42 @@ def rollback_review(data, selected):
     return result
 
 
+def verify_rollback(data, selected):
+    """Verify an externally restored client without issuing or replaying writes."""
+    live, evidence, client, state = rollback_context(data, selected, enabled=False)
+    result = {
+        "mode": "read_only_client_dns_migration_rollback_verification",
+        "hostname": selected,
+        "original_dns_name_mode": original_dns_name_mode(
+            client, selected, state["before_settings_digest"]
+        ),
+        "original_settings_digest": state["before_settings_digest"],
+        "policy_digest": evidence["policy_digest"],
+        "policy_retained": True,
+        "forward": "matched",
+        "reverse": "matched",
+        "restored_settings_match": True,
+        "caveat": (
+            "The original settings and retained policy are observable. "
+            "This readback does not establish how they were restored."
+        ),
+    }
+    if any(
+        secret in json.dumps(result)
+        for secret in (live.key, live.token)
+        if len(secret) >= 8
+    ):
+        raise MigrationError("Rollback verification contains a credential echo")
+    return result
+
+
 def removal_review(data, selected):
     """Prepare a dependency and recovery review while both backends remain present."""
     path = data / MIGRATION_ENABLE_STATE
     state = verified_enablement_state(path, selected)
-    live, report, _, declaration, ledger = check_enabled_context(data, state)
+    live, report, _, declaration, ledger = check_migration_context(
+        data, state, enabled=True
+    )
     address = report["address"]
     inventory = Path("/config/static-hosts.json")
     retained_dns = Path("/config/retained-dns.json")
@@ -586,6 +630,7 @@ def main():
     mode.add_argument("--verify-enable", action="store_true")
     mode.add_argument("--review-removal", action="store_true")
     mode.add_argument("--review-rollback", action="store_true")
+    mode.add_argument("--verify-rollback", action="store_true")
     args = parser.parse_args()
     signal.alarm(120)
     try:
@@ -597,6 +642,8 @@ def main():
             report = removal_review(Path("/data"), args.hostname)
         elif args.review_rollback:
             report = rollback_review(Path("/data"), args.hostname)
+        elif args.verify_rollback:
+            report = verify_rollback(Path("/data"), args.hostname)
         elif args.verify_enable:
             report = recover_enablement(Path("/data"), args.hostname)
         elif args.enable:
@@ -610,8 +657,9 @@ def main():
         elif args.review_removal:
             print(f"Client DNS policy removal review: {report['hostname']}")
             print("Dependencies checked. Policy remains present; review only.")
-        elif args.review_rollback:
-            print(f"Client DNS rollback review: {report['hostname']}")
+        elif args.review_rollback or args.verify_rollback:
+            action = "verification" if args.verify_rollback else "review"
+            print(f"Client DNS rollback {action}: {report['hostname']}")
             print(f"Original DNS name state: {report['original_dns_name_mode']}")
             print(report["caveat"])
         else:

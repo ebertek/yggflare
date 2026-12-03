@@ -56,6 +56,7 @@ def main(argv=None):
             "client-dns-migration-enable-verify",
             "client-dns-migration-removal-review",
             "client-dns-migration-rollback-review",
+            "client-dns-migration-rollback-verify",
             "client-dns-pilot-plan",
             "client-dns-pilot-apply",
             "client-dns-enable-plan",
@@ -317,9 +318,10 @@ def main(argv=None):
         "client-dns-migration-enable-verify",
         "client-dns-migration-removal-review",
         "client-dns-migration-rollback-review",
+        "client-dns-migration-rollback-verify",
     }:
         applying = args.operation.endswith("-apply")
-        verifying = args.operation.endswith("-verify")
+        verifying = args.operation == "client-dns-migration-enable-verify"
         if (
             not args.argument
             or applying != (args.approval is not None)
@@ -339,6 +341,8 @@ def main(argv=None):
             command.append("--review-removal")
         elif args.operation == "client-dns-migration-rollback-review":
             command.append("--review-rollback")
+        elif args.operation == "client-dns-migration-rollback-verify":
+            command.append("--verify-rollback")
         elif args.operation.startswith("client-dns-migration-enable-"):
             command.append("--enable")
         if args.json:

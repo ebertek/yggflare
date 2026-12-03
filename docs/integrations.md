@@ -238,6 +238,19 @@ original settings digest to distinguish an omitted, null, empty or retained
 DNS name with the original disabled flag. It leaves the policy and journal
 in place. Exact restoration needs a separately verified gateway write workflow.
 
+After an explicitly approved operator restoration, verify the readback
+while the owned policy is still present:
+
+```sh
+docker exec yggflare yggflare unifi client-dns-migration-rollback-verify HOSTNAME --json
+```
+
+Verification requires a previously bound, verified enablement journal. It
+confirms the original client settings digest, original DNS field shape,
+retained policy, ownership and current A/PTR. The command only reads live
+state and leaves the enablement journal intact. It cannot verify the
+method used to restore the prior settings.
+
 The removal review checks private inventory, Cloudflare, UniFi policies,
 Compose and Docker for aliases and dependencies. It includes the policy
 digest, configured policy TTL, and observed gateway A and PTR TTLs.
