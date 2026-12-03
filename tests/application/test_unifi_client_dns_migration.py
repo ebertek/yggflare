@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import cli
+from traefik_inventory import read
 from unifi_client_dns_migration import (
     MIGRATION_ENABLE_STATE,
     MigrationError,
@@ -15,7 +16,6 @@ from unifi_client_dns_migration import (
     run_enable,
     verified_pilots,
 )
-from traefik_inventory import read
 from unifi_reconcile_plan import policy_fingerprint
 
 NAME = "device.example.net"
@@ -278,9 +278,7 @@ class MigrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             data = Path(temp)
             with (
-                patch(
-                    "unifi_client_dns_migration.load_context", return_value=before
-                ),
+                patch("unifi_client_dns_migration.load_context", return_value=before),
                 patch(
                     "unifi_client_dns_migration.getenv",
                     return_value="/run/secrets/unifi_api_key",

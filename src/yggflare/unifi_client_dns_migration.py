@@ -91,7 +91,9 @@ def migration_inputs(
         item for item in ledger["owned"] if item["operation"]["domain"] == selected
     ]
     if len(related) != 1:
-        raise MigrationError("Exact owned policy is required; unmanaged policy protected")
+        raise MigrationError(
+            "Exact owned policy is required; unmanaged policy protected"
+        )
     if related[0]["manual"] or "legacy" in related[0]:
         raise MigrationError("Manual or legacy policy is protected")
     declarations = [entry for entry in entries if entry["hostname"] == selected]
@@ -190,7 +192,15 @@ def migration_report(
     live, entries, clients, configurations, policies, ledger, targets, selected, pilot
 ):
     return migration_inputs(
-        live, entries, clients, configurations, policies, ledger, targets, selected, pilot
+        live,
+        entries,
+        clients,
+        configurations,
+        policies,
+        ledger,
+        targets,
+        selected,
+        pilot,
     )[0]
 
 
@@ -320,7 +330,9 @@ def run_enable(data, selected, approval=None):
             or checked["policy_digest"] != report["policy_digest"]
             or checked["pilot_fingerprint"] != report["pilot_fingerprint"]
         ):
-            raise MigrationError("Enablement verification failed; preserve existing policy")
+            raise MigrationError(
+                "Enablement verification failed; preserve existing policy"
+            )
         state["status"] = "verified"
         state["stage"] = "enabled_policy_retained"
         write(path, state, durable=True)
