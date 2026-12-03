@@ -507,6 +507,30 @@ example, on a Linux client use `resolvectl status` and an authorized
 interface-scoped packet capture. Do not renew leases merely to collect
 evidence. RA M/O flags do not prove DHCPv6 DNS delivery.
 
+### Periodic IPv6 assurance
+
+Set `YGGFLARE_UNIFI_IPV6_ASSURANCE_ENABLED=true` to run the bounded
+assessment at startup and then hourly. It requires explicit IPv6 discovery
+prefixes and the existing UniFi and Cloudflare credentials. Router
+solicitation also requires the separate RA opt-in and configured interfaces.
+
+```sh
+docker exec yggflare yggflare unifi ipv6-status --json
+```
+
+The CLI, UniFi Web view, and MCP `get_unifi_ipv6_status` read the same saved
+counts. The MCP tool requires the inventory, Cloudflare and UniFi groups.
+The `yggflare_unifi_ipv6_*` gauges expose aggregate counts and timestamps.
+An assessment is fresh for two hours. Failed collections preserve the
+previous saved assessment, and returned partial evidence is marked incomplete.
+Unavailable assessments omit evidence counts. Assessments with no observed
+RA omit RDNSS counts. The separate `unifi_ipv6` job records collection
+success or failure.
+
+Use the live review command for host and interface details. Periodic
+assurance reports gateway DNS replies and sampled advertisements. Client
+resolver selection and DHCPv6 DNS delivery remain unverified.
+
 The assessment never changes DNS, DHCPv6 or RA configuration and does
 not authorize IPv6 policy creation, updates or retirement.
 

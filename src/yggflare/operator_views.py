@@ -46,6 +46,7 @@ VIEWS = {
     },
     "unifi": {
         "status": ("UniFi collection status", "get_unifi_status", ""),
+        "ipv6-status": ("IPv6 DNS assurance", "get_unifi_ipv6_status", ""),
         "devices": ("Adopted devices", "list_unifi_devices", "query"),
         "clients": ("Connected clients", "list_unifi_clients", "query"),
         "networks": ("Networks and VLANs", "list_unifi_networks", "query"),
@@ -103,6 +104,7 @@ UNPAGED = {
     "get_notification_status",
     "get_traefik_status",
     "get_unifi_status",
+    "get_unifi_ipv6_status",
     "get_komodo_status",
     "get_kuma_status",
     "get_probe_status",

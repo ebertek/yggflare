@@ -12,6 +12,7 @@ from pathlib import Path
 
 from yggflare_env import getenv
 
+UNIFI_IPV6_JOB = "unifi_ipv6"
 JOBS = (
     "cloudflare_cycle",
     "cloudflare_view",
@@ -22,6 +23,7 @@ JOBS = (
     "kuma",
     "unifi",
     "unifi_apply",
+    UNIFI_IPV6_JOB,
     "probes",
 )
 DNS_VERIFICATION_PENDING_EXIT = 3

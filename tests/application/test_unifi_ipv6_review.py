@@ -1,13 +1,34 @@
 """Offline IPv6 migration assessment and scope checks."""
 
+import io
 import ipaddress
+import json
+import os
+import tempfile
+import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
+import cli
 import dns.message
 import dns.rrset
+import metrics
+import web
+from job_status import UNIFI_IPV6_JOB, write_jobs
+from mcp_server import InventoryTools, enabled_tools
 from unifi_dns_verify import query
-from unifi_ipv6_review import compare, network_settings, parse_ra, sample_ra, scopes
+from unifi_ipv6_review import (
+    compare,
+    main,
+    network_settings,
+    parse_ra,
+    run,
+    sample_ra,
+    scopes,
+)
+from unifi_ipv6_status import FILENAME, FRESH_SECONDS, save_assessment, saved
 
 ZONE = "example.invalid"
 PREFIX = ipaddress.IPv6Network("fd00:1234::/64")
@@ -17,6 +38,117 @@ NAME = f"host.{ZONE}"
 
 def record(name=NAME, address=IP, **extra):
     return {"name": name, "type": "AAAA", "content": address, "proxied": False, **extra}
+
+
+class IPv6AssuranceTests(unittest.TestCase):
+    def setUp(self):
+        self.data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.started = int(time.time())
+        self.report = {
+            "scopes": [str(PREFIX)],
+            "networks": [{"status": "reported", "network_id": "private-network"}],
+            "dns": {
+                "replies": [
+                    {"type": "AAAA", "status": "matched", "name": NAME},
+                    {"type": "PTR", "status": "timeout", "name": IP},
+                ]
+            },
+            "router_advertisements": {
+                "status": "sampled",
+                "interfaces": [
+                    {
+                        "status": "no_reply",
+                        "interface": "private-interface",
+                        "routers": [],
+                    },
+                    {
+                        "status": "observed",
+                        "routers": [
+                            {"rdnss": [{"scope": "outside_scope", "address": IP}]}
+                        ],
+                    },
+                ],
+            },
+        }
+
+    def test_partial_assessment_uses_same_read_only_views(self):
+        with (
+            patch("sys.argv", ["unifi_ipv6_review", "--save-summary"]),
+            patch("unifi_ipv6_review.run", return_value=self.report) as collect,
+            patch("unifi_ipv6_review.Path", return_value=self.data),
+            patch("unifi_ipv6_review.time.time", return_value=self.started),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(main(), 0)
+        collect.assert_called_once_with(require_scope=True)
+        self.assertNotIn(NAME, output.getvalue())
+        document = (self.data / FILENAME).read_text()
+        for value in (str(PREFIX), IP, NAME, "private-network", "private-interface"):
+            self.assertNotIn(value, document)
+        write_jobs(
+            self.data,
+            {"version": 1, "jobs": {UNIFI_IPV6_JOB: {"status": "failed"}}},
+        )
+        status = saved(self.data, now=self.started)
+        self.assertTrue(status["fresh"])
+        self.assertFalse(status["complete"])
+        self.assertEqual(status["last_collection"], "failed")
+        self.assertEqual(status["dhcpv6_dns_delivery"], "not_observed")
+        self.assertEqual(status["counts"]["ra_interfaces"]["no_reply"], 1)
+        self.assertEqual(status["counts"]["rdnss_observations"]["outside_scope"], 1)
+        with patch("unifi_ipv6_status.saved", return_value=status):
+            self.assertEqual(InventoryTools().get_unifi_ipv6_status(), status)
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(cli.main(["unifi", "ipv6-status", "--json"]), 0)
+            self.assertEqual(json.loads(output.getvalue()), status)
+            self.assertIn(
+                "outside_scope", web.render("unifi", {}, {"view": ["ipv6-status"]})
+            )
+        sample = metrics.render(
+            self.data, self.data, now=self.started + FRESH_SECONDS + 1
+        ).decode()
+        self.assertIn("yggflare_unifi_ipv6_fresh 0", sample)
+        self.assertIn("yggflare_unifi_ipv6_aaaa_matched 1", sample)
+        self.assertIn("yggflare_unifi_ipv6_ptr_unavailable 1", sample)
+        self.assertNotIn(IP, sample)
+        tool = "get_unifi_ipv6_status"
+        for groups in ("unifi", "unifi,inventory", "unifi,cloudflare"):
+            self.assertNotIn(tool, enabled_tools({"YGGFLARE_MCP_TOOL_GROUPS": groups}))
+        self.assertIn(
+            tool,
+            enabled_tools({"YGGFLARE_MCP_TOOL_GROUPS": "unifi,inventory,cloudflare"}),
+        )
+
+    def test_failed_collection_preserves_summary_and_invalid_counts_are_omitted(self):
+        self.report["router_advertisements"] = {"status": "disabled", "interfaces": []}
+        save_assessment(self.data, self.report, self.started)
+        path = self.data / FILENAME
+        previous = path.read_text()
+        with (
+            patch("sys.argv", ["unifi_ipv6_review", "--save-summary"]),
+            patch("unifi_ipv6_review.run", side_effect=ValueError("private secret")),
+            redirect_stderr(io.StringIO()) as errors,
+        ):
+            self.assertEqual(main(), 2)
+        self.assertEqual(path.read_text(), previous)
+        self.assertNotIn("private secret", errors.getvalue())
+        self.assertNotIn("ra_interfaces", saved(self.data)["counts"])
+        document = json.loads(previous)
+        document["counts"]["aaaa"]["matched"] = True
+        path.write_text(json.dumps(document))
+        self.assertFalse(saved(self.data)["available"])
+        sample = metrics.render(self.data, self.data).decode()
+        self.assertIn("yggflare_unifi_ipv6_available 0", sample)
+        self.assertNotIn("yggflare_unifi_ipv6_aaaa_matched ", sample)
+
+    def test_periodic_scope_is_required_before_api_calls(self):
+        with (
+            patch.dict(os.environ, {"YGGFLARE_DISCOVERY_IPV6_CIDRS": ""}),
+            patch("unifi_ipv6_review.load_live") as live,
+            self.assertRaisesRegex(ValueError, "explicit discovery scope"),
+        ):
+            run(require_scope=True)
+        live.assert_not_called()
 
 
 class IPv6ReviewTests(unittest.TestCase):
