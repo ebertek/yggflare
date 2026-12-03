@@ -18,6 +18,7 @@ from integration_inventory import ADAPTERS, scheduled
 from integration_inventory import INTERVAL as INTEGRATION_INTERVAL
 from job_status import (
     DNS_VERIFICATION_PENDING_EXIT,
+    UNIFI_IPV6_JOB,
     UNIFI_NO_ELIGIBLE_CREATES,
     JobPending,
     track,
@@ -28,6 +29,7 @@ from mcp_http import settings as mcp_settings
 from mcp_logging import http_logging
 from probe_inventory import INTERVAL as PROBE_INTERVAL
 from traefik_inventory import INTERVAL as TRAEFIK_INTERVAL
+from unifi_ipv6_status import INTERVAL as UNIFI_IPV6_INTERVAL
 from watchers import start as start_watchers
 from yggflare_env import env_get, getenv
 
@@ -182,6 +184,7 @@ def job_label(script):
         "traefik_inventory.py": "Traefik presentation refresh",
         "integration_inventory.py": "Integration presentation refresh",
         "unifi_apply.py": "UniFi guarded DNS create",
+        "unifi_ipv6_review.py": "UniFi IPv6 assurance",
         "probe_inventory.py": "Independent connectivity probes",
     }.get(Path(script).name, "Scheduled job")
 
@@ -192,7 +195,8 @@ def run(args, *, env=None, unifi_noop_log=None):
         if Path(args[1]).name == "probe_inventory.py"
         else (
             "integration"
-            if Path(args[1]).name in {"integration_inventory.py", "unifi_apply.py"}
+            if Path(args[1]).name
+            in {"integration_inventory.py", "unifi_apply.py", "unifi_ipv6_review.py"}
             else (
                 "traefik"
                 if Path(args[1]).name == "traefik_inventory.py"
@@ -467,6 +471,10 @@ def run_scheduler(listener=None):
     )
     next_unifi_apply = 0.0
     unifi_noop_log = UniFiNoopLog()
+    unifi_ipv6_enabled = getenv("YGGFLARE_UNIFI_IPV6_ASSURANCE_ENABLED", "false")
+    if unifi_ipv6_enabled not in ("true", "false"):
+        raise ValueError("YGGFLARE_UNIFI_IPV6_ASSURANCE_ENABLED must be true or false")
+    next_unifi_ipv6 = 0.0
     backup_marker = DATA / "backup-last-run.txt"
     last_backup_day = (
         backup_marker.read_text(encoding="utf-8").strip()
@@ -541,6 +549,13 @@ def run_scheduler(listener=None):
         if unifi_auto_apply and time.monotonic() >= next_unifi_apply:
             delay = run_unifi_apply(unifi_interval, unifi_noop_log)
             next_unifi_apply = time.monotonic() + delay
+        if unifi_ipv6_enabled == "true" and time.monotonic() >= next_unifi_ipv6:
+            try:
+                with tracked(UNIFI_IPV6_JOB):
+                    run([sys.executable, "/app/unifi_ipv6_review.py", "--save-summary"])
+            except Exception:
+                log("warning", "controller", "UniFi IPv6 assurance failed")
+            next_unifi_ipv6 = time.monotonic() + UNIFI_IPV6_INTERVAL
         if (
             getenv("YGGFLARE_PROBES_ENABLED") == "true"
             and time.monotonic() >= next_probe

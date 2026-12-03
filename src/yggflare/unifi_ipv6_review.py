@@ -10,13 +10,16 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from cloudflare_api import CloudflareError
 from unifi_api import MAX_ROWS, all_rows, get_network, hostname, row_id
 from unifi_dns import CANONICAL_TAG
 from unifi_dns_verify import MAX_QUERIES, WORKERS, query
+from unifi_ipv6_status import save_assessment
 from unifi_reconcile_plan import load_live, policy_fingerprint
 from yggflare_env import env_get
 
@@ -352,9 +355,11 @@ def sample_ra(environ, prefixes, execute=subprocess.run):
     return {"status": "sampled", "interfaces": results}
 
 
-def run():
-    live = load_live()
+def run(*, require_scope=False):
     prefixes = scopes(os.environ)
+    if require_scope and not prefixes:
+        raise ValueError("Periodic IPv6 assurance requires explicit discovery scope")
+    live = load_live()
     policies = all_rows(live.config, live.key, "dns", live.site)
     if policy_fingerprint(policies) != live.policies_id:
         raise ValueError("UniFi policies changed during IPv6 review")
@@ -383,10 +388,17 @@ def run():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
+    parser.add_argument("--save-summary", action="store_true")
+    args = parser.parse_args()
     signal.alarm(180)
     try:
-        print(json.dumps(run(), indent=2, sort_keys=True))
+        started = int(time.time())
+        report = run(require_scope=True) if args.save_summary else run()
+        if args.save_summary:
+            save_assessment(Path("/data"), report, started)
+            print("Saved UniFi IPv6 assurance counts.")
+        else:
+            print(json.dumps(report, indent=2, sort_keys=True))
         return 0
     except (
         OSError,

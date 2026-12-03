@@ -23,6 +23,8 @@ from traefik_inventory import saved as saved_traefik
 from unifi_hybrid_status import BACKENDS, CAPACITY, CLIENT_COUNTS
 from unifi_hybrid_status import saved as saved_unifi_hybrid
 from unifi_inventory import uplink_counts
+from unifi_ipv6_status import COUNT_GROUPS
+from unifi_ipv6_status import saved as saved_ipv6_assurance
 
 MAX_BYTES = 4 * 1024 * 1024
 
@@ -642,6 +644,27 @@ def render(config, data, now=None):
                     f"yggflare_probe_{status}",
                     "Saved independent checks reporting this outcome",
                     sum(row.get("status") == status for row in probes["items"]),
+                )
+            )
+    ipv6 = saved_ipv6_assurance(Path(data), now=now)
+    for key, description in (
+        ("available", "Saved UniFi IPv6 assessment is available"),
+        ("fresh", "Saved UniFi IPv6 assessment is within the freshness window"),
+        ("complete", "All configured IPv6 assurance sources completed their checks"),
+        ("scope_count", "Configured IPv6 scopes in the saved assessment"),
+        ("ra_sampled", "Router advertisements were sampled in the saved assessment"),
+        ("started_at", "Start of the saved UniFi IPv6 assurance assessment"),
+    ):
+        suffix = "start_timestamp_seconds" if key == "started_at" else key
+        values.append((f"yggflare_unifi_ipv6_{suffix}", description, ipv6.get(key)))
+    for group, outcomes in COUNT_GROUPS.items():
+        counts = ipv6.get("counts", {}).get(group, {})
+        for outcome in outcomes:
+            values.append(
+                (
+                    f"yggflare_unifi_ipv6_{group}_{outcome}",
+                    "Saved UniFi IPv6 assurance count by outcome",
+                    counts.get(outcome),
                 )
             )
     hybrid = saved_unifi_hybrid(Path(data), now=now)

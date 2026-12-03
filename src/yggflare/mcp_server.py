@@ -2396,6 +2396,12 @@ class InventoryTools:
 
         return {**self._integration_status("unifi"), "hybrid_dns": saved(Path("/data"))}
 
+    def get_unifi_ipv6_status(self) -> dict[str, Any]:
+        """Read saved IPv6 assurance counts and collection state."""
+        from unifi_ipv6_status import saved
+
+        return saved(Path("/data"))
+
     def list_unifi_devices(
         self, query: str = "", offset: int = 0, limit: int = 25, snapshot_id: str = ""
     ) -> UniFiPage:
@@ -2917,6 +2923,7 @@ TOOL_NAMES = (
     "list_traefik_services",
     "list_traefik_middlewares",
     "get_unifi_status",
+    "get_unifi_ipv6_status",
     "list_unifi_devices",
     "list_unifi_clients",
     "list_unifi_networks",
@@ -3000,6 +3007,7 @@ REQUIRED_GROUPS.update(
         "get_yggflare_health": {"inventory", "cloudflare", "operations"},
         "get_service_exposure": {"inventory", "cloudflare"},
         "get_service_retirement": {"inventory", "cloudflare", "unifi"},
+        "get_unifi_ipv6_status": {"inventory", "cloudflare", "unifi"},
         "get_ingress_path": {"inventory", "cloudflare", "traefik"},
         "get_ingress_evidence": {
             "inventory",

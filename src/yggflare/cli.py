@@ -57,6 +57,7 @@ def main(argv=None):
             "client-dns-enable-plan",
             "client-dns-enable-apply",
             "ipv6-review",
+            "ipv6-status",
             "repair-plan",
             "repair-apply",
             "retirement-plan",
