@@ -166,6 +166,10 @@ with a connected, uniquely declared client, matching reservation and
 A/PTR, and no pending policy operation. Manual, legacy and unmanaged
 policies are protected. A matching reply does not identify its source.
 Potential savings are not permission to delete or proof of quota behavior.
+When the matching connected client is the missing prerequisite, the plan
+identifies whether enablement or migration is waiting for that evidence.
+An unobserved client may still be online. These rows remain in review and
+are excluded from potential savings.
 Each successful explicit assessment saves aggregate counts. Read the
 same saved evidence with `unifi status --json`, the Web UI **UniFi**
 status, or MCP `get_unifi_status`. The assessment is fresh for 15 minutes

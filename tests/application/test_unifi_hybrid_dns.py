@@ -138,9 +138,24 @@ class HybridDNSTests(unittest.TestCase):
 
     def test_offline_or_unverified_candidate_not_counted(self):
         self.client["connected_identity"] = False
+        self.assert_choice("review", "migration_waiting_for_connected_identity")
+        self.policies[0]["metadata"] = {"origin": "DERIVED"}
+        self.assert_choice("review", "policy_metadata_review")
+        del self.policies[0]["metadata"]
+        self.ledger["pending"] = {}
         self.assert_choice("review", "migration_prerequisites_incomplete")
+        self.ledger["pending"] = None
         self.client.update(connected_identity=True, reverse="nodata")
         self.assert_choice("review", "migration_prerequisites_incomplete")
+
+    def test_enablement_waits_for_exact_connected_identity(self):
+        self.absent_policy()
+        self.client["connected_identity"] = False
+        self.assert_choice("review", "enablement_waiting_for_connected_identity")
+        self.client["connected_identity"] = True
+        self.assert_choice("client_dns", "enablement_candidate")
+        self.client.update(connected_identity=False, reverse="nodata")
+        self.assert_choice("review", "enablement_prerequisites_incomplete")
 
     def test_nonclient_policy_fallback(self):
         self.clients["rows"] = []

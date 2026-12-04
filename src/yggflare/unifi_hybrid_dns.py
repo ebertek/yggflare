@@ -90,20 +90,19 @@ def client_choice(row, owner, policy, pending, pilot_verified):
             return "review", "policy_ownership_without_policy", False
         if configured:
             return "client_dns", "client_dns_verified", False
-        if pending or not row["connected_identity"] or replies != MATCHED:
+        if pending or replies != MATCHED:
             return "review", "enablement_prerequisites_incomplete", False
+        if row["connected_identity"] is not True:
+            return "review", "enablement_waiting_for_connected_identity", False
         return "client_dns", "enablement_candidate", False
     if policy != "matched":
         return "review", "policy_conflict", False
     if owner != "automatic":
         return "policy_engine", "protected_existing_policy", False
-    if (
-        pending
-        or not pilot_verified
-        or not row["connected_identity"]
-        or replies != MATCHED
-    ):
+    if pending or not pilot_verified or replies != MATCHED:
         return "review", "migration_prerequisites_incomplete", False
+    if row["connected_identity"] is not True:
+        return "review", "migration_waiting_for_connected_identity", False
     reason = "duplicate_backend_review" if configured else "migration_candidate"
     return "client_dns", reason, True
 
@@ -141,7 +140,9 @@ def assess(
             backend, reason, potential = client_choice(
                 client, owner, policy, pending, ledger["pilot_verified"]
             )
-            if potential and not migration_policy_supported(name, policies, ledger):
+            if (
+                potential or reason == "migration_waiting_for_connected_identity"
+            ) and not migration_policy_supported(name, policies, ledger):
                 backend, reason, potential = "review", "policy_metadata_review", False
         elif owner in {"conflict", "drift"}:
             reason = "ownership_conflict"
