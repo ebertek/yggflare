@@ -206,6 +206,25 @@ class LegacyUniFiTests(unittest.TestCase):
             legacy.run(self.data, NAME)
         self.assertEqual(writer.load_ledger(self.path, self.live.target), self.ledger)
 
+    def test_claim_binds_exact_supported_origin_metadata(self):
+        old = legacy.run(self.data, NAME)
+        self.policies[0]["metadata"] = {"origin": "USER_DEFINED"}
+        self.live = live(self.policies)
+        new = legacy.run(self.data, NAME)
+        self.assertNotEqual(old["fingerprint"], new["fingerprint"])
+        self.assertEqual(
+            writer.retirement_candidate(
+                old["entry"], self.live, self.policies, PROTECTED
+            ),
+            "modified_policy",
+        )
+        self.assertEqual(
+            writer.retirement_candidate(
+                new["entry"], self.live, self.policies, PROTECTED
+            ),
+            "orphan",
+        )
+
     def test_adopted_policy_uses_journaled_retirement_and_dns_absence(self):
         report = legacy.run(self.data, NAME)
         legacy.run(self.data, NAME, report["fingerprint"])
