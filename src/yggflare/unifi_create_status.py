@@ -88,10 +88,12 @@ def saved(data, now=None):
     rows = document.get("rows")
     observed = document.get("observed_at")
     gap = document.get("max_gap")
+    sampled = document.get("sampled_at")
     if (
         not isinstance(rows, list)
         or len(rows) > MAX_ROWS
         or not valid_time(observed, now)
+        or not valid_time(sampled, observed)
         or type(gap) is not int
         or not 120 <= gap <= 7260
         or type(document.get("complete")) is not bool
@@ -159,7 +161,7 @@ def observe(data, target, statuses, *, now=None, interval=60):
     continuous = previous.get("reason") in {
         "observed",
         "mutation",
-    } and now - previous.get("observed_at", 0) <= min(gap, previous.get("max_gap", gap))
+    } and now - previous.get("sampled_at", 0) <= min(gap, previous.get("max_gap", gap))
     rows = []
     for (name, address), status in sorted(
         statuses.items(), key=lambda item: (item[0][0], item[0][1] or "")
@@ -196,6 +198,7 @@ def observe(data, target, statuses, *, now=None, interval=60):
             "version": 1,
             "target": target,
             "observed_at": now,
+            "sampled_at": now,
             "max_gap": gap,
             "complete": True,
             "reason": "observed",
@@ -218,13 +221,46 @@ def invalidate(data, reason="failed"):
         )
 
 
+def mark_verified(data, target, operation, *, now=None):
+    """Update only a just-verified candidate; other rows retain preflight age."""
+    now = time.time() if now is None else now
+    document = saved(data, now)
+    if (
+        not document
+        or document["target"] != target
+        or document["reason"] != "mutation"
+        or now - document["sampled_at"] > document["max_gap"]
+    ):
+        return
+    matches = [
+        row for row in document["rows"]
+        if row["hostname"] == operation["domain"]
+        and row["address"] == operation["ipv4Address"]
+        and row["status"] == "proposed_create"
+    ]
+    if len(matches) != 1:
+        return
+    row = matches[0]
+    row.update(
+        status="owned_matching_policy",
+        status_since=now,
+        eligible_since=None,
+        unfulfilled_since=None,
+        transitions=(
+            row["transitions"] + [{"at": now, "status": "owned_matching_policy"}]
+        )[-MAX_TRANSITIONS:],
+    )
+    document.update(complete=True, reason="observed", observed_at=now)
+    write(data / FILE, document, durable=True)
+
+
 def aggregate(data, now=None):
     now = time.time() if now is None else now
     document = saved(data, now)
     fresh = bool(
         document
         and document["complete"]
-        and now - document["observed_at"] <= document["max_gap"]
+        and now - document["sampled_at"] <= document["max_gap"]
     )
     result = {"available": bool(document), "fresh": fresh}
     if not fresh:
@@ -232,6 +268,7 @@ def aggregate(data, now=None):
     rows = document["rows"]
     counts = Counter(row["status"] for row in rows)
     result["counts"] = {status: counts[status] for status in STATUSES}
+    result["sampled_at"] = document["sampled_at"]
     for key in ("eligible_since", "unfulfilled_since"):
         timestamps = [row[key] for row in rows if row.get(key) is not None]
         result[key] = min(timestamps) if timestamps else None
