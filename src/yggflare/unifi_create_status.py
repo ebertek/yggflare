@@ -78,7 +78,7 @@ def project(comparison, targets, ledger, report):
 
 
 def valid_time(value, now):
-    return type(value) in (int, float) and math.isfinite(value) and 0 < value <= now
+    return type(value) in (int, float) and 0 < value <= now
 
 
 def saved(data, now=None):
@@ -95,6 +95,7 @@ def saved(data, now=None):
         or type(gap) is not int
         or not 120 <= gap <= 7260
         or type(document.get("complete")) is not bool
+        or document.get("reason") not in {"observed", "mutation", "pending", "retirement", "failed"}
         or not isinstance(document.get("target"), str)
     ):
         return {}
@@ -131,6 +132,15 @@ def saved(data, now=None):
             value = row.get(field)
             if value is not None and not valid_time(value, observed):
                 return {}
+        if (row.get("eligible_since") is not None) != (
+            row["status"] == "proposed_create"
+        ):
+            return {}
+        if (row.get("unfulfilled_since") is not None) != (
+            row["status"] not in SATISFIED
+            and row["status"] != "declaration_excluded"
+        ):
+            return {}
     return document
 
 
@@ -147,7 +157,8 @@ def observe(data, target, statuses, *, now=None, interval=60):
         (row["hostname"], row["address"]): row for row in previous.get("rows", [])
     }
     continuous = (
-        previous.get("complete", False) and now - previous.get("observed_at", 0) <= gap
+        previous.get("reason") in {"observed", "mutation"}
+        and now - previous.get("observed_at", 0) <= min(gap, previous.get("max_gap", gap))
     )
     rows = []
     for (name, address), status in sorted(
@@ -187,17 +198,23 @@ def observe(data, target, statuses, *, now=None, interval=60):
             "observed_at": now,
             "max_gap": gap,
             "complete": True,
+            "reason": "observed",
             "rows": rows,
         },
         durable=True,
     )
 
 
-def invalidate(data):
-    """Preserve historical evidence but do not advertise stale eligibility."""
+def invalidate(data, reason="failed"):
+    """Preserve historical evidence without advertising stale eligibility."""
+    if reason not in {"mutation", "pending", "retirement", "failed"}:
+        raise ValueError("Invalid observation interruption")
     document = saved(data)
-    if document and document["complete"]:
-        write(data / FILE, {**document, "complete": False}, durable=True)
+    if document and (document["complete"] or document["reason"] != reason):
+        write(
+            data / FILE, {**document, "complete": False, "reason": reason},
+            durable=True,
+        )
 
 
 def aggregate(data, now=None):
