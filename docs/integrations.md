@@ -197,9 +197,11 @@ automatically owned policy with no metadata or exactly the documented
 `{"origin": "USER_DEFINED"}` response metadata, and no pending policy
 operation. A disabled DNS name must be empty or already match the desired
 hostname. It binds the existing policy and client settings, expected enabled
-settings, declarations and ownership to an evidence fingerprint. It does
-not expose client IDs, MAC addresses or unrelated settings. This evidence
-fingerprint does not authorize any mutation.
+settings, declarations and ownership to an evidence fingerprint. The preview reports whether the
+original disabled DNS name is omitted, null, empty or retained. Confirm a
+supported way to restore that exact shape before approving enablement.
+The report only exposes the reviewed DNS evidence. Generate a separate
+approval with the enablement preview.
 
 ## Client DNS migration enablement
 

@@ -111,6 +111,28 @@ class MigrationTests(unittest.TestCase):
         self.configurations[0]["note"] = "changed"
         self.assertNotEqual(report["fingerprint"], self.report()["fingerprint"])
 
+    def test_preflight_distinguishes_original_dns_name_shapes(self):
+        fingerprints = set()
+        expected_digests = set()
+        for mode, fields in (
+            ("omitted", {}),
+            ("null", {"local_dns_record": None}),
+            ("empty", {"local_dns_record": ""}),
+            ("retained_hostname", {"local_dns_record": NAME}),
+        ):
+            with self.subTest(mode=mode):
+                client = self.configurations[0]
+                client.pop("local_dns_record", None)
+                client.update(fields)
+                report = self.report()
+                self.assertEqual(report["original_dns_name_mode"], mode)
+                self.assertNotIn(ID, str(report))
+                self.assertNotIn(MAC, str(report))
+                fingerprints.add(report["fingerprint"])
+                expected_digests.add(report["expected_settings_digest"])
+        self.assertEqual(len(fingerprints), 4)
+        self.assertEqual(len(expected_digests), 1)
+
     def test_protected_and_pending_policies(self):
         self.ledger["owned"][0]["manual"] = True
         with self.assertRaisesRegex(MigrationError, "Manual or legacy"):
