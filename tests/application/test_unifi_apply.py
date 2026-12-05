@@ -575,6 +575,15 @@ class UniFiApplyTests(unittest.TestCase):
             apply.run(self.data, NAME, FINGERPRINT, progress=progress)
         self.assertEqual(progress.stage, "live evidence read")
 
+        def read_failure(*, stage):
+            stage("UniFi site and policy read")
+            raise OSError("private remote details")
+
+        self.load.side_effect = read_failure
+        with self.assertRaises(OSError):
+            apply.run(self.data, NAME, FINGERPRINT, progress=progress)
+        self.assertEqual(progress.stage, "UniFi site and policy read")
+
         def fail(*_args, **kwargs):
             kwargs["progress"].stage = "live evidence read"
             raise OSError("private remote details")
@@ -635,6 +644,24 @@ class UniFiApplyTests(unittest.TestCase):
                 ("printer.example.invalid", "192.168.11.10"),
             },
         )
+
+    def test_declaration_diagnostics_do_not_widen_scope(self):
+        services = [
+            {"Name": "a/first", "Hostname": "first", "IPv4Addresses": [ADDRESS]},
+            {"Name": "b/first", "Hostname": "first", "IPv4Addresses": [ADDRESS]},
+            {"Name": "a/shared", "Hostname": "shared", "IPv4Addresses": ["192.168.10.21"]},
+            {"Name": "a/other", "Hostname": "other", "IPv4Addresses": ["192.168.10.21"]},
+            {"Name": "a/invalid", "Hostname": "invalid.example.invalid", "IPv4Addresses": []},
+        ]
+        exclusions = {}
+        targets = apply.declared_targets(
+            services, {}, "example.invalid",
+            ipaddress.IPv4Network("192.168.10.0/24"), exclusions=exclusions,
+        )
+        self.assertEqual(targets, set())
+        self.assertEqual(exclusions[("first.example.invalid", ADDRESS)], "declaration_duplicate_name")
+        self.assertEqual(exclusions[("shared.example.invalid", "192.168.10.21")], "declaration_shared_address")
+        self.assertEqual(exclusions[("invalid.example.invalid", None)], "declaration_invalid_address")
 
     def test_addressless_short_name_does_not_block_unique_lan_declaration(self):
         zone = "example.invalid"
