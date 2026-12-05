@@ -511,9 +511,7 @@ class UniFiWorker:
                 with self.gate:
                     if self.stopping.is_set():
                         return
-                    delay = run_unifi_apply(
-                        self.interval, noop_log, worker=self
-                    )
+                    delay = run_unifi_apply(self.interval, noop_log, worker=self)
                 if self.stopping.wait(delay):
                     return
         except ShutdownRequested:
