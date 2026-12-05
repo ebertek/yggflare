@@ -541,7 +541,7 @@ def confirm_pending(path, ledger, live):
         )
 
 
-def declared_targets(services, static_hosts, zone, docker_network):
+def declared_targets(services, static_hosts, zone, docker_network, *, exclusions=None):
     """Return unambiguous exact hostname/address declarations."""
     declarations = [(name, {address}) for name, address in static_hosts.items()]
     for service in services:
@@ -561,7 +561,7 @@ def declared_targets(services, static_hosts, zone, docker_network):
     by_address = Counter(
         address for _, addresses in declarations for address in addresses
     )
-    return {
+    targets = {
         (name, address)
         for name, addresses in declarations
         for address in addresses
@@ -570,9 +570,22 @@ def declared_targets(services, static_hosts, zone, docker_network):
         and address is not None
         and by_address[address] == 1
     }
+    if exclusions is not None:
+        for name, addresses in declarations:
+            for address in addresses or {None}:
+                if (name, address) in targets:
+                    continue
+                if by_name[name] != 1:
+                    reason = "declaration_duplicate_name"
+                elif len(addresses) != 1 or address is None:
+                    reason = "declaration_invalid_address"
+                else:
+                    reason = "declaration_shared_address"
+                exclusions[name, address] = reason
+    return targets
 
 
-def automatic_targets(zone):
+def automatic_targets(zone, *, exclusions=None):
     try:
         from cloudflare_desired import compose_inventory
         from cloudflare_static_dns import load_inventory_details
@@ -582,7 +595,8 @@ def automatic_targets(zone):
             Path("/config/static-hosts.json"), required=True
         )
         return declared_targets(
-            services, static_hosts, zone, network("YGGFLARE_DOCKER_CIDR")
+            services, static_hosts, zone, network("YGGFLARE_DOCKER_CIDR"),
+            exclusions=exclusions,
         )
     except Exception:
         # YAML parser diagnostics may include source lines from private Compose.
@@ -591,8 +605,8 @@ def automatic_targets(zone):
         ) from None
 
 
-def save_create_observation(data, live, targets, ledger, report):
-    statuses = project(live.comparison, targets, ledger, report)
+def save_create_observation(data, live, targets, ledger, report, exclusions):
+    statuses = project(live.comparison, targets, ledger, report, exclusions)
     encoded = json.dumps(list(statuses.items()))
     if any(secret in encoded for secret in (live.key, live.token) if len(secret) >= 8):
         raise ValueError("Create observation contains a credential echo")
@@ -714,7 +728,8 @@ def run_locked(data, selected, approval, automatic, progress, *, first):
             raise ApplyError(
                 "A verified manual pilot is required before automatic creates"
             )
-        targets = automatic_targets(live.comparison["source_zone"])
+        exclusions = {}
+        targets = automatic_targets(live.comparison["source_zone"], exclusions=exclusions)
         eligible = [
             row
             for row in live.comparison["rows"]
@@ -723,7 +738,9 @@ def run_locked(data, selected, approval, automatic, progress, *, first):
             and row["address"] not in owned_ips
         ]
         report = review(replace(live, comparison={**live.comparison, "rows": eligible}))
-        observe_safely(save_create_observation, data, live, targets, ledger, report)
+        observe_safely(
+            save_create_observation, data, live, targets, ledger, report, exclusions
+        )
         if not report["operations"]:
             return UNIFI_NO_ELIGIBLE_CREATES
     else:
