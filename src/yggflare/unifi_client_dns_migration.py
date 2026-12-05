@@ -176,6 +176,10 @@ def migration_inputs(
             "deletions authorized; post-removal verification and recovery required."
         ),
     }
+    if not enabled:
+        report["original_dns_name_mode"] = original_dns_name_mode(
+            client, selected, report["before_settings_digest"]
+        )
     report["fingerprint"] = fingerprint(
         {
             "report": report,
@@ -664,6 +668,7 @@ def main():
             print(report["caveat"])
         else:
             print(f"Client DNS migration plan: {report['hostname']}")
+            print(f"Original DNS name state: {report['original_dns_name_mode']}")
             print(f"Fingerprint: {report['fingerprint']}")
             print(report["caveat"])
         return 0
