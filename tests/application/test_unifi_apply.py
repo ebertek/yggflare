@@ -435,9 +435,7 @@ class UniFiApplyTests(unittest.TestCase):
 
     def test_batch_size_and_manual_default(self):
         for raw, expected in (("", 1), ("1", 1), ("5", 5)):
-            with patch.dict(
-                os.environ, {"YGGFLARE_UNIFI_CREATE_BATCH_SIZE": raw}
-            ):
+            with patch.dict(os.environ, {"YGGFLARE_UNIFI_CREATE_BATCH_SIZE": raw}):
                 self.assertEqual(apply.create_batch_size(), expected)
         for raw in ("0", "6", "01", "true", "-1"):
             with (
@@ -445,9 +443,7 @@ class UniFiApplyTests(unittest.TestCase):
                 self.assertRaises(apply.ApplyError),
             ):
                 apply.create_batch_size()
-        with patch.dict(
-            os.environ, {"YGGFLARE_UNIFI_CREATE_BATCH_SIZE": "5"}
-        ):
+        with patch.dict(os.environ, {"YGGFLARE_UNIFI_CREATE_BATCH_SIZE": "5"}):
             self.assertEqual(
                 apply.run(self.data, NAME, FINGERPRINT), apply.CREATE_SUCCESS
             )
@@ -479,7 +475,8 @@ class UniFiApplyTests(unittest.TestCase):
             },
         )
         second = replace(
-            live, policies_id=apply.policy_fingerprint([RESPONSE]),
+            live,
+            policies_id=apply.policy_fingerprint([RESPONSE]),
             inputs="second-fixture-state",
         )
         ledger = apply.load_ledger(self.path, live.target)
@@ -504,7 +501,12 @@ class UniFiApplyTests(unittest.TestCase):
             {"operations": [other]},
         ]
         self.post.side_effect = [POLICY, other_id]
-        self.policies.side_effect = [[], [RESPONSE], [RESPONSE], [RESPONSE, other_response]]
+        self.policies.side_effect = [
+            [],
+            [RESPONSE],
+            [RESPONSE],
+            [RESPONSE, other_response],
+        ]
         self.query.side_effect = [
             ("answered", [ADDRESS]),
             ("answered", [NAME + "."]),
@@ -553,8 +555,12 @@ class UniFiApplyTests(unittest.TestCase):
                 )
                 operation.assert_called_once()
             with patch.object(
-                apply, "run_locked",
-                side_effect=[apply.CREATE_SUCCESS, apply.DNSVerificationPending("pending")],
+                apply,
+                "run_locked",
+                side_effect=[
+                    apply.CREATE_SUCCESS,
+                    apply.DNSVerificationPending("pending"),
+                ],
             ) as operation:
                 with self.assertRaises(apply.DNSVerificationPending):
                     apply.run(self.data, automatic=True)
