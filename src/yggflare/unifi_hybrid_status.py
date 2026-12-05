@@ -76,7 +76,7 @@ def _assessment(document, now):
     }
 
 
-def _enablement(path):
+def migration_enablement(path):
     """Publish only a fixed status, including for journals from before recovery."""
     try:
         path.lstat()
@@ -128,5 +128,5 @@ def saved(data, *, now=None):
     now = time.time() if now is None else now
     return {
         "assessment": _assessment(read(data / HYBRID_SUMMARY), now),
-        "migration_enablement": _enablement(data / MIGRATION_ENABLE_STATE),
+        "migration_enablement": migration_enablement(data / MIGRATION_ENABLE_STATE),
     }

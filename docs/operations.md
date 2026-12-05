@@ -126,7 +126,7 @@ reverse proxy, external network reachability or client-specific proxy rules.
 ### Backup acceptance
 
 Verify the latest saved archive and rehearse an isolated restore. Restored
-UniFi ownership and retirement records are validated offline; a pending write
+UniFi ownership, retirement and migration records are validated offline; a pending write
 is reported, not replayed. The journal's target is checked for internal
 consistency, not against a live gateway. Both archive checks enforce member
 and decompression limits, validate the gzip trailer, and reject conflicting
