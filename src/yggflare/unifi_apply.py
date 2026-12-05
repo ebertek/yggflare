@@ -1183,12 +1183,7 @@ def retirement_candidate(entry, live, policies, protected):
     ]
     if not matches:
         return "missing_policy"
-    if (
-        len(matches) != 1
-        or not policy_matches(matches[0], operation)
-        or matches[0].get("metadata") not in (None, {})
-        or set(matches[0]) - (set(operation) - {"operation"} | {"id", "metadata"})
-    ):
+    if len(matches) != 1 or not owned_policy_matches(matches[0], operation):
         return "modified_policy"
     check = plan(
         [{"name": name, "type": "A", "content": address, "proxied": False}],

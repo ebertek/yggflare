@@ -543,8 +543,11 @@ Grace is 24–720 hours. Previously verified automatically created policies
 and explicitly adopted legacy retirement policies qualify; manual pilots
 and unclaimed policies are protected.
 The hostname and address must be absent from complete Cloudflare DNS
-and private Compose/static/retained declarations. Existing aliases,
-wildcards, modified policies and local conflicts block retirement.
+and private Compose/static/retained declarations. The live policy must
+match the saved ID and recorded fields. The gateway's exact
+`USER_DEFINED` origin metadata is supported; other nonempty metadata
+or extra fields require review. Existing aliases, wildcards, modified
+policies and local conflicts block retirement.
 
 The writer persists observed orphan age in `/data/unifi-retirement.json`.
 Reappearance, changed ownership, invalid evidence or an observation gap
@@ -573,7 +576,8 @@ docker exec yggflare yggflare unifi legacy-claim-apply host.internal.example.net
 ```
 
 This supports one unique enabled IPv4 A policy with the standard 300-second
-TTL, no custom metadata, and exact matching direct gateway A and PTR replies.
+TTL, only supported origin metadata, and exact matching direct gateway A
+and PTR replies.
 A verified same-target manual pilot must already exist. The policy's name,
 address and exact row hash are bound to the gateway/site/Cloudflare target and
 fresh approval. Any ownership overlap, pending write, local conflict,

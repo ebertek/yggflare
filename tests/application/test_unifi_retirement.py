@@ -158,6 +158,27 @@ class UniFiRetirementTests(unittest.TestCase):
             "policy_conflict",
         )
 
+    def test_retirement_only_accepts_exact_policy_with_supported_origin(self):
+        known = {**POLICY_ROW, "metadata": {"origin": "USER_DEFINED"}}
+        self.assertEqual(
+            apply.retirement_candidate(ENTRY, live([known]), [known], PROTECTED),
+            "orphan",
+        )
+        for change in (
+            {"metadata": {"origin": "GENERATED"}},
+            {"metadata": {"origin": "USER_DEFINED", "extra": True}},
+            {"unexpectedField": True},
+            {"ttlSeconds": OPERATION["ttlSeconds"] + 1},
+        ):
+            with self.subTest(change=change):
+                changed = {**known, **change}
+                self.assertEqual(
+                    apply.retirement_candidate(
+                        ENTRY, live([changed]), [changed], PROTECTED
+                    ),
+                    "modified_policy",
+                )
+
     def seed_grace(self):
         apply.write(
             self.data / "unifi-retirement.json",
@@ -175,6 +196,8 @@ class UniFiRetirementTests(unittest.TestCase):
         )
 
     def test_delete_is_journaled_and_ownership_removed_only_after_absence(self):
+        current = {**POLICY_ROW, "metadata": {"origin": "USER_DEFINED"}}
+        self.before = live([current])
         self.seed_grace()
 
         def delete(state, identifier):
@@ -189,7 +212,7 @@ class UniFiRetirementTests(unittest.TestCase):
                 "load_live",
                 side_effect=[self.before, self.before, self.before, self.after],
             ),
-            patch.object(apply, "all_rows", side_effect=[[POLICY_ROW]] * 4 + [[]]),
+            patch.object(apply, "all_rows", side_effect=[[current]] * 4 + [[]]),
             patch.object(apply, "query", return_value=("nxdomain", [])),
             patch.object(apply, "delete_owned_policy", side_effect=delete) as remove,
         ):
