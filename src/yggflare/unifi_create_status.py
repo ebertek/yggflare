@@ -43,9 +43,7 @@ SATISFIED = {"matched", "owned_matching_policy", "already_resolves"}
 def project(comparison, targets, ledger, report):
     """Explain exclusions from the exact automatic planner, not a second plan."""
     scoped = {row["hostname"]: row for row in report.get("rows", [])}
-    proposed = {
-        (op["domain"], op["ipv4Address"]) for op in report["operations"]
-    }
+    proposed = {(op["domain"], op["ipv4Address"]) for op in report["operations"]}
     owned = {
         (entry["operation"]["domain"], entry["operation"]["ipv4Address"])
         for entry in ledger["owned"]
@@ -78,11 +76,7 @@ def project(comparison, targets, ledger, report):
 
 
 def valid_time(value, now):
-    return (
-        type(value) in (int, float)
-        and math.isfinite(value)
-        and 0 < value <= now
-    )
+    return type(value) in (int, float) and math.isfinite(value) and 0 < value <= now
 
 
 def saved(data, now=None):
@@ -110,9 +104,10 @@ def saved(data, now=None):
         if (
             not isinstance(name, str)
             or not 0 < len(name) <= 253
-            or (address is not None and (
-                not isinstance(address, str) or len(address) > 15
-            ))
+            or (
+                address is not None
+                and (not isinstance(address, str) or len(address) > 15)
+            )
             or (name, address) in seen
             or row.get("status") not in STATUSES
             or not valid_time(row.get("first_seen"), observed)
@@ -147,12 +142,10 @@ def observe(data, target, statuses, *, now=None, interval=60):
     if previous.get("target") != target:
         previous = {}
     old_rows = {
-        (row["hostname"], row["address"]): row
-        for row in previous.get("rows", [])
+        (row["hostname"], row["address"]): row for row in previous.get("rows", [])
     }
     continuous = (
-        previous.get("complete", False)
-        and now - previous.get("observed_at", 0) <= gap
+        previous.get("complete", False) and now - previous.get("observed_at", 0) <= gap
     )
     rows = []
     for (name, address), status in sorted(
@@ -178,7 +171,8 @@ def observe(data, target, statuses, *, now=None, interval=60):
                 ),
                 "unfulfilled_since": (
                     (old.get("unfulfilled_since") if continuous else None) or now
-                    if unfulfilled else None
+                    if unfulfilled
+                    else None
                 ),
                 "transitions": transitions[-MAX_TRANSITIONS:],
             }
