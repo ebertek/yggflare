@@ -323,6 +323,7 @@ class MetricsTests(unittest.TestCase):
 
         def request(enabled, send_body=True):
             handler = web.Handler.__new__(web.Handler)
+            handler.server = object()
             handler.path = "/metrics?query=ignored"
             handler.wfile = FakeOutput()
             statuses = []

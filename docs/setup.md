@@ -136,7 +136,9 @@ automatic apply. See [Cloudflare](cloudflare.md) for the quota and write rules.
 | Variable                                     | Default     | Purpose                                           |
 | -------------------------------------------- | ----------- | ------------------------------------------------- |
 | `YGGFLARE_LOG_FORMAT`                        | `text`      | Text or JSON logs                                 |
+| `YGGFLARE_METRICS_BIND`                      | `127.0.0.1` | Numeric bind for separate metrics listener        |
 | `YGGFLARE_METRICS_ENABLED`                   | `false`     | Prometheus metrics                                |
+| `YGGFLARE_METRICS_PORT`                      | `8789`      | Separate metrics port with Web sign-in enabled     |
 | `YGGFLARE_NETWORK_ALERT_CONFIRM_SCANS`       | `2`         | Confirmation scans (1–10)                         |
 | `YGGFLARE_STATIC_IPV4_RESERVED_BLOCK_PREFIX` | `27`        | Static inventory block-edge reservation or `none` |
 | `YGGFLARE_VERSION`                           | `main`      | Image tag                                         |
@@ -145,6 +147,8 @@ automatic apply. See [Cloudflare](cloudflare.md) for the quota and write rules.
 | `YGGFLARE_WATCH_DEBOUNCE_SECONDS`            | `20`        | Wait for writes to settle                         |
 | `YGGFLARE_WATCH_DOCKER`                      | `true`      | Watch Docker topology                             |
 | `YGGFLARE_WATCH_POLL_SECONDS`                | `15`        | Compose polling interval                          |
+| `YGGFLARE_WEB_AUTH_ENABLED`                  | `false`     | Native password sign-in                           |
+| `YGGFLARE_WEB_AUTH_ORIGINS`                  | unset       | Exact comma-separated HTTPS origins               |
 | `YGGFLARE_WEB_BIND`                          | `127.0.0.1` | HTTP bind address                                 |
 | `YGGFLARE_WEB_ENABLED`                       | `false`     | Web UI                                            |
 | `YGGFLARE_WEB_IPV4_GROUP_PREFIX`             | `27`        | IPv4 inventory display grouping (0–32)            |

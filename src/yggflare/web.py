@@ -5,12 +5,14 @@ import io
 import ipaddress
 import json
 import re
+import secrets
 import socket
 import sys
+import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from docker_inventory import address_key, local_macvlan_interfaces, snapshot
 from inventory_catalog import records as catalog_records
@@ -22,6 +24,17 @@ from operator_views import VIEWS
 from operator_views import render as render_operator
 from presentation_text import csv_cell
 from presentation_text import html_text as escape
+from web_auth import (
+    ATTEMPT_WINDOW,
+    CHALLENGE_COOKIE,
+    CHALLENGE_SECONDS,
+    SESSION_COOKIE,
+    SESSION_SECONDS,
+    WebAuth,
+    cookie_header,
+    cookie_value,
+    local_target,
+)
 from web_views import cloudflare_view, discovery_view, drift_view, ports_view
 from yggflare_env import getenv
 
@@ -272,7 +285,7 @@ def model():
     }
 
 
-def page(tab, content):
+def page(tab, content, csrf=None):
     links = "".join(
         f'<a class="{"active" if name == tab else ""}" href="/{name}">{label}</a>'
         for name, label in (
@@ -296,10 +309,16 @@ def page(tab, content):
             ("findings", "Findings"),
         )
     )
+    logout = (
+        '<form method="post" action="/logout">'
+        f'<input type="hidden" name="csrf" value="{csrf}"><button>Sign out</button></form>'
+        if csrf
+        else ""
+    )
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Yggflare · {escape(tab.title())}</title><style>{CSS}</style></head>
-<body><header><div><h1>Yggflare</h1><span class="muted">Read-only network inventory</span></div><nav>{links}</nav></header>
+<body><header><div><h1>Yggflare</h1><span class="muted">Read-only network inventory</span></div><nav>{links}</nav>{logout}</header>
 <main>{content}</main><footer>Yggflare · Local snapshot · No modification endpoints</footer>
 <script>{SCRIPT}</script></body></html>"""
 
@@ -354,12 +373,12 @@ def table(headers, rows, row_meta=None):
     return f'<div class="scroll"><table><thead><tr>{head}</tr></thead><tbody data-sortable="1">{"".join(body)}</tbody></table></div>'
 
 
-def render(tab, data, params=None, service_loader=None):
+def render(tab, data, params=None, service_loader=None, *, csrf=None):
     if tab in VIEWS:
         from mcp_server import InventoryTools, load_services
 
         tools = InventoryTools(lambda: data, service_loader or load_services)
-        return page(tab, render_operator(tab, tools, table, params or {}))
+        return page(tab, render_operator(tab, tools, table, params or {}), csrf)
 
     search = '<div class="toolbar"><input id="filter" type="search" placeholder="Search host, IP, MAC, ports, notes…" aria-label="Filter inventory"><a href="/api/inventory.csv">Export CSV</a> · <a href="/api/inventory.json">Export JSON</a></div>'
     if tab == "inventory":
@@ -450,14 +469,183 @@ def render(tab, data, params=None, service_loader=None):
         f'<p class="muted">{escape(warning)}</p>'
         for warning in data.get("warnings", [])
     )
-    return page(tab, notices + content)
+    return page(tab, notices + content, csrf)
 
 
-class Handler(BaseHTTPRequestHandler):
-    """Only GET/HEAD endpoints; do not expose secrets or allow caching."""
+class ResponseHandler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(10)
+
+    def send_content(self, status, content, mime, send_body=True, *, headers=()):
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+            "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        )
+        self.send_header("X-Frame-Options", "DENY")
+        for name, value in headers:
+            self.send_header(name, value)
+        self.end_headers()
+        if send_body:
+            self.wfile.write(content)
+
+    def redirect(self, target, status=303, *, cookies=()):
+        headers = [("Location", target), *[("Set-Cookie", value) for value in cookies]]
+        self.send_content(status, b"", "text/plain", headers=headers)
+
+    def log_message(self, fmt, *args):
+        return
+
+
+class Handler(ResponseHandler):
+    """Serve the browser UI and optionally gate every data route."""
+
+    def login_page(self, target, status=200, message="", send_body=True):
+        challenge = secrets.token_urlsafe(32)
+        target = escape(local_target(target))
+        content = f"""<!doctype html><html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Yggflare · Sign in</title><style>{CSS}
+.login{{max-width:28rem;margin:10vh auto}}.login input{{width:100%;min-width:0;margin:8px 0 16px}}
+</style></head>
+<body><main><section class="card login"><h1>Yggflare</h1><h2>Sign in</h2>
+<p class="muted" role="status">{message}</p>
+<form method="post" action="/login">
+<input type="hidden" name="csrf" value="{challenge}">
+<input type="hidden" name="next" value="{target}">
+<label for="password">Password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required>
+<button>Sign in</button></form></section></main></body></html>"""
+        headers = [
+            (
+                "Set-Cookie",
+                cookie_header(CHALLENGE_COOKIE, challenge, CHALLENGE_SECONDS),
+            )
+        ]
+        if status == 429:
+            headers.append(("Retry-After", str(ATTEMPT_WINDOW)))
+        self.send_content(
+            status,
+            content.encode(),
+            "text/html; charset=utf-8",
+            send_body,
+            headers=headers,
+        )
+
+    def read_form(self, fields):
+        lengths = self.headers.get_all("Content-Length", [])
+        if (
+            len(lengths) != 1
+            or not re.fullmatch(r"[0-9]{1,4}", lengths[0])
+            or not 1 <= int(lengths[0]) <= 4096
+            or self.headers.get_all("Transfer-Encoding")
+            or self.headers.get_all("Content-Type")
+            != ["application/x-www-form-urlencoded"]
+        ):
+            raise ValueError("Invalid form encoding")
+        form = parse_qs(
+            self.rfile.read(int(lengths[0])).decode("ascii"),
+            encoding="utf-8",
+            errors="strict",
+            keep_blank_values=True,
+            strict_parsing=True,
+            max_num_fields=len(fields),
+        )
+        if form.keys() != fields or any(len(values) != 1 for values in form.values()):
+            raise ValueError("Invalid form fields")
+        return {name: values[0] for name, values in form.items()}
+
+    def do_POST(self):
+        auth = getattr(self.server, "web_auth", None)
+        if not auth or self.path not in {"/login", "/logout"}:
+            self.send_error(404)
+            return
+        origin = auth.authority(self.headers)
+        if not origin or self.headers.get_all("Origin") != [origin]:
+            self.send_error(403)
+            return
+        token = cookie_value(self.headers, SESSION_COOKIE)
+        try:
+            if self.path == "/logout":
+                form = self.read_form({"csrf"})
+                session = auth.session(token)
+                if session and not secrets.compare_digest(
+                    session.csrf.encode(), form["csrf"].encode()
+                ):
+                    self.send_error(403)
+                    return
+                auth.revoke(token)
+                self.redirect("/login", cookies=[cookie_header(SESSION_COOKIE, "", 0)])
+                return
+            form = self.read_form({"csrf", "password", "next"})
+            challenge = cookie_value(self.headers, CHALLENGE_COOKIE)
+            if not challenge or not secrets.compare_digest(
+                challenge.encode(), form["csrf"].encode()
+            ):
+                self.send_error(403)
+                return
+            if len(form["password"].encode()) > 256:
+                self.send_error(400)
+                return
+        except (ValueError, UnicodeError, TimeoutError):
+            self.send_error(400)
+            return
+        status, issued = auth.login(form["password"], self.client_address[0], token)
+        if issued:
+            self.redirect(
+                local_target(form["next"]),
+                cookies=[
+                    cookie_header(SESSION_COOKIE, issued, SESSION_SECONDS),
+                    cookie_header(CHALLENGE_COOKIE, "", 0),
+                ],
+            )
+            return
+        message = "Too many sign-in attempts. Try again shortly."
+        if status == 401:
+            message = "Invalid password."
+        self.login_page(form["next"], status, message)
 
     def respond(self, send_body=True):
-        uri = urlsplit(self.path).path
+        try:
+            path = urlsplit(self.path)
+        except ValueError:
+            self.send_error(400)
+            return
+        uri = path.path
+        auth = getattr(self.server, "web_auth", None)
+        session = None
+        if auth:
+            if uri == "/metrics":
+                self.send_error(404)
+                return
+            if not auth.authority(self.headers):
+                self.redirect(next(iter(auth.origins)) + local_target(self.path), 307)
+                return
+            token = cookie_value(self.headers, SESSION_COOKIE)
+            session = auth.session(token)
+            if uri == "/login":
+                try:
+                    query = parse_qs(path.query, max_num_fields=2)
+                except ValueError:
+                    self.send_error(400)
+                    return
+                target = local_target(query.get("next", ["/"])[0])
+                if session:
+                    self.redirect(target)
+                    return
+                message = "Your session expired. Sign in again." if token else ""
+                self.login_page(target, message=message, send_body=send_body)
+                return
+            if not session:
+                self.redirect("/login?" + urlencode({"next": local_target(self.path)}))
+                return
         if uri == "/":
             uri = "/inventory"
         if uri not in (
@@ -533,8 +721,11 @@ class Handler(BaseHTTPRequestHandler):
                 content = output.getvalue().encode()
                 mime = "text/csv; charset=utf-8"
             else:
-                params = parse_qs(urlsplit(self.path).query, max_num_fields=8)
-                content = render(uri.removeprefix("/"), data, params).encode()
+                params = parse_qs(path.query, max_num_fields=8)
+                csrf = session.csrf if session else None
+                content = render(
+                    uri.removeprefix("/"), data, params, csrf=csrf
+                ).encode()
                 mime = "text/html; charset=utf-8"
         except (OSError, ValueError, TypeError, KeyError) as error:
             # Log code locations only: exception messages and local values may
@@ -551,19 +742,7 @@ class Handler(BaseHTTPRequestHandler):
             )
             self.send_error(503, "Inventory unavailable")
             return
-        self.send_response(200)
-        self.send_header("Content-Type", mime)
-        self.send_header("Content-Length", str(len(content)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header(
-            "Content-Security-Policy",
-            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
-        )
-        self.send_header("X-Frame-Options", "DENY")
-        self.end_headers()
-        if send_body:
-            self.wfile.write(content)
+        self.send_content(200, content, mime, send_body)
 
     def do_GET(self):
         self.respond()
@@ -571,25 +750,60 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.respond(False)
 
-    def log_message(self, fmt, *args):
-        return
+
+class MetricsHandler(ResponseHandler):
+    def do_GET(self):
+        self.respond()
+
+    def do_HEAD(self):
+        self.respond(False)
+
+    def respond(self, send_body=True):
+        if self.path != "/metrics":
+            self.send_error(404)
+            return
+        try:
+            content = render_metrics(CONFIG, DATA)
+        except (OSError, ValueError, TypeError, KeyError):
+            self.send_error(503, "Metrics unavailable")
+            return
+        self.send_content(
+            200, content, "text/plain; version=0.0.4; charset=utf-8", send_body
+        )
 
 
-def serve():
-    """Bind only to loopback unless explicitly configured otherwise."""
-    port = int(getenv("YGGFLARE_WEB_PORT", "8787"))
+def listener(bind_setting, port_setting, port_default, handler):
+    port = int(getenv(port_setting, port_default))
     if not 1 <= port <= 65535:
-        raise ValueError("Invalid YGGFLARE_WEB_PORT")
-    metrics_enabled = getenv("YGGFLARE_METRICS_ENABLED", "false")
-    if metrics_enabled not in ("true", "false"):
-        raise ValueError("YGGFLARE_METRICS_ENABLED must be true or false")
-    host = getenv("YGGFLARE_WEB_BIND", "127.0.0.1")
-    address = validated_bind_address(host)
+        raise ValueError(f"Invalid {port_setting}")
+    address = validated_bind_address(getenv(bind_setting, "127.0.0.1"))
     server_type = (
         IPv6ThreadingHTTPServer if address.version == 6 else ThreadingHTTPServer
     )
-    with server_type((str(address), port), Handler) as server:
-        server.serve_forever()
+    return server_type((str(address), port), handler)
+
+
+def serve():
+    """Validate authentication and both listeners before serving requests."""
+    auth = WebAuth.from_env()
+    metrics_enabled = getenv("YGGFLARE_METRICS_ENABLED", "false")
+    if metrics_enabled not in ("true", "false"):
+        raise ValueError("YGGFLARE_METRICS_ENABLED must be true or false")
+    with listener("YGGFLARE_WEB_BIND", "YGGFLARE_WEB_PORT", "8787", Handler) as server:
+        server.web_auth = auth
+        if auth and metrics_enabled == "true":
+            with listener(
+                "YGGFLARE_METRICS_BIND", "YGGFLARE_METRICS_PORT", "8789", MetricsHandler
+            ) as metrics:
+                thread = threading.Thread(target=metrics.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    server.serve_forever()
+                finally:
+                    metrics.shutdown()
+                    thread.join()
+        else:
+            server.serve_forever()
 
 
 if __name__ == "__main__":
