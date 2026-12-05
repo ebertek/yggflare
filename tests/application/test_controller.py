@@ -6,6 +6,7 @@ import json
 import signal
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -230,6 +231,96 @@ class ControllerTests(unittest.TestCase):
             job = jobs["jobs"]["unifi_apply"]
             self.assertEqual(job["status"], "failed")
             self.assertIsNotNone(job["last_success_at"])
+
+    def test_concurrent_job_evidence_is_not_overwritten(self):
+        from job_status import read_jobs, track
+
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder)
+            with track(data, "network_scan", self.fail):
+                with track(data, "unifi_apply", self.fail):
+                    pass
+                self.assertEqual(
+                    read_jobs(data)["jobs"]["unifi_apply"]["status"], "succeeded"
+                )
+            jobs = read_jobs(data)["jobs"]
+            self.assertEqual(jobs["network_scan"]["status"], "succeeded")
+            self.assertEqual(jobs["unifi_apply"]["status"], "succeeded")
+
+    def test_independent_worker_is_serialized_with_scheduled_mutations(self):
+        worker = controller.UniFiWorker(60)
+        called = threading.Event()
+
+        def run(*_args, **_kwargs):
+            called.set()
+            return 60
+
+        with patch.object(controller, "run_unifi_apply", side_effect=run):
+            try:
+                with worker.gate:
+                    worker.start()
+                    self.assertFalse(called.wait(0.1))
+                self.assertTrue(called.wait(2))
+            finally:
+                worker.stop()
+        self.assertFalse(worker.thread.is_alive())
+
+    def test_worker_stops_active_child_group(self):
+        worker = controller.UniFiWorker(60)
+        completed = threading.Event()
+        stopped = threading.Event()
+
+        def run():
+            try:
+                controller.run(
+                    [sys.executable, "-c", "import time; time.sleep(30)"],
+                    worker=worker,
+                )
+            except controller.ShutdownRequested:
+                stopped.set()
+            finally:
+                completed.set()
+
+        worker.thread = threading.Thread(target=run, daemon=True)
+        started = time.monotonic()
+        with patch.object(controller, "log"):
+            worker.start()
+            try:
+                deadline = time.monotonic() + 2
+                while worker.process is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertIsNotNone(worker.process)
+            finally:
+                worker.stop()
+        self.assertTrue(completed.is_set())
+        self.assertTrue(stopped.is_set())
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_independent_worker_opt_in_and_default_serial(self):
+        with (
+            patch.dict("os.environ", {}, clear=True),
+            patch.object(controller, "scheduler_loop") as loop,
+            patch.object(controller, "UniFiWorker") as worker,
+        ):
+            controller.run_scheduler(None)
+            loop.assert_called_once_with(None, None)
+            worker.assert_not_called()
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "YGGFLARE_UNIFI_AUTO_APPLY": "true",
+                    "YGGFLARE_UNIFI_INDEPENDENT_WORKER": "true",
+                },
+                clear=True,
+            ),
+            patch.object(controller, "scheduler_loop") as loop,
+            patch.object(controller, "UniFiWorker") as worker,
+        ):
+            controller.run_scheduler(None)
+            worker.assert_called_once_with(60)
+            loop.assert_called_once_with(None, worker.return_value)
+            worker.return_value.stop.assert_called_once()
 
     def test_sigterm_and_sigint_request_shutdown(self):
         for sig in (signal.SIGTERM, signal.SIGINT):
