@@ -236,6 +236,24 @@ private journal and repeat the read-only migration preflight to compare the
 original client settings and retained policy. An unchanged readback does not
 authorize retrying a one-shot PUT.
 
+Review an intent-only migration under the shared writer lock:
+
+```sh
+docker exec yggflare yggflare unifi client-dns-migration-intent-review HOSTNAME --json
+docker exec yggflare yggflare unifi client-dns-migration-intent-release HOSTNAME FINGERPRINT
+```
+
+A fresh review binds the original journal bytes, exact client, reservation,
+owned policy and gateway A/PTR. The current settings can match the original
+disabled state or the intended enabled state. Either can coexist with an
+uncertain prior request outcome. Release is allowed only when the application
+durably recorded a terminal failure during read-only preparation, before any
+PUT dispatch, and fresh checks still match the original settings. Older
+intents, transport failures, HTTP errors and unusable acknowledgements stay
+blocked. Every release preserves the original bytes in a private receipt,
+leaves the policy available and requires a separate fresh enablement approval
+before any new attempt.
+
 A verified `enabled_policy_retained` stage keeps both DNS backends active.
 Review rollback evidence and policy dependencies while the policy is present:
 

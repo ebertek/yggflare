@@ -1,5 +1,8 @@
 """Migration preflight binds evidence and protects non-automatic policies."""
 
+import fcntl
+import hashlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +17,7 @@ from unifi_client_dns_migration import (
     enable_preview,
     migration_report,
     original_dns_name_mode,
+    reconcile_intent,
     recover_enablement,
     removal_review,
     rollback_review,
@@ -41,6 +45,12 @@ OP = {
 
 class MigrationTests(unittest.TestCase):
     def setUp(self):
+        prepare = patch(
+            "unifi_client_dns_migration.prepare_client_put",
+            return_value="/fixture-only/client/path",
+        )
+        self.prepare = prepare.start()
+        self.addCleanup(prepare.stop)
         self.policies = [
             {
                 "id": ID,
@@ -615,7 +625,7 @@ class MigrationTests(unittest.TestCase):
                     {"local_dns_record": NAME, "local_dns_record_enabled": True},
                 )
 
-                def acknowledge(*_args):
+                def acknowledge(*_args, **_kwargs):
                     self.assertEqual(
                         read(data / MIGRATION_ENABLE_STATE)["stage"], "intent"
                     )
@@ -697,3 +707,175 @@ class MigrationTests(unittest.TestCase):
                 with self.assertRaises(MigrationError):
                     run_enable(data, NAME, approval)
                 put.assert_called_once()
+
+    def intent_fixture(self):
+        self.live.target = "c" * 64
+        before = self.context()
+        return (*before[:3], "d" * 64, before[4])
+
+    def test_pre_dispatch_failure_requires_new_approval_and_preserves_receipt(self):
+        before = self.intent_fixture()
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch("unifi_client_dns_migration.load_context", return_value=before),
+            patch(
+                "unifi_client_dns_migration.getenv",
+                return_value="/run/secrets/unifi_api_key",
+            ),
+            patch(
+                "unifi_client_dns_migration.get_client_configurations",
+                return_value=self.configurations,
+            ),
+            patch("unifi_client_dns_migration.put_same_value") as put,
+        ):
+            data = Path(temp)
+            active = data / MIGRATION_ENABLE_STATE
+            old_approval = enable_preview(data, NAME)[1]["fingerprint"]
+            self.prepare.side_effect = OSError("private TLS route")
+            with self.assertRaisesRegex(MigrationError, "before PUT dispatch"):
+                run_enable(data, NAME, old_approval)
+            raw = active.read_bytes()
+            report = reconcile_intent(data, NAME)
+            self.assertTrue(report["release_eligible"])
+            self.assertEqual(report["prior_outcome"], "proved_not_dispatched")
+            with self.assertRaisesRegex(MigrationError, "fresh fingerprint"):
+                reconcile_intent(data, NAME, old_approval)
+            self.assertEqual(active.read_bytes(), raw)
+            reconcile_intent(data, NAME, report["fingerprint"])
+            self.assertFalse(active.exists())
+            (receipt,) = list(data.glob("unifi-migration-intent-*.json"))
+            evidence = json.loads(receipt.read_bytes())
+            self.assertEqual(evidence["original_journal_utf8"].encode(), raw)
+            self.assertEqual(
+                evidence["review"]["journal_sha256"], hashlib.sha256(raw).hexdigest()
+            )
+            self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
+            self.assertNotEqual(
+                enable_preview(data, NAME)[1]["fingerprint"], old_approval
+            )
+            with self.assertRaisesRegex(MigrationError, "fresh enable plan"):
+                run_enable(data, NAME, old_approval)
+            put.assert_not_called()
+
+    def test_resume_archiving_after_release_metadata_write_failure(self):
+        before = self.intent_fixture()
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch("unifi_client_dns_migration.load_context", return_value=before),
+            patch(
+                "unifi_client_dns_migration.getenv",
+                return_value="/run/secrets/unifi_api_key",
+            ),
+            patch(
+                "unifi_client_dns_migration.get_client_configurations",
+                return_value=self.configurations,
+            ),
+            patch("unifi_client_dns_migration.put_same_value") as put,
+        ):
+            data = Path(temp)
+            active = data / MIGRATION_ENABLE_STATE
+            self.prepare.side_effect = OSError("read-only preparation failed")
+            with self.assertRaises(MigrationError):
+                run_enable(data, NAME, enable_preview(data, NAME)[1]["fingerprint"])
+            raw = active.read_bytes()
+            preview = reconcile_intent(data, NAME)
+            with patch("unifi_migration_intent.write", side_effect=OSError("disk")):
+                with self.assertRaises(OSError):
+                    reconcile_intent(data, NAME, preview["fingerprint"])
+            self.assertEqual(active.read_bytes(), raw)
+            (receipt,) = list(data.glob("unifi-migration-intent-*.json"))
+            recorded = receipt.read_bytes()
+            reconcile_intent(data, NAME, preview["fingerprint"])
+            self.assertFalse(active.exists())
+            self.assertEqual(receipt.read_bytes(), recorded)
+            put.assert_not_called()
+
+    def test_old_intent_with_original_settings_is_still_ambiguous(self):
+        before = self.intent_fixture()
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch(
+                "unifi_client_dns_migration.load_context", return_value=before
+            ) as load,
+            patch(
+                "unifi_client_dns_migration.getenv",
+                return_value="/run/secrets/unifi_api_key",
+            ),
+            patch(
+                "unifi_client_dns_migration.get_client_configurations",
+                return_value=self.configurations,
+            ),
+            patch(
+                "unifi_client_dns_migration.put_same_value",
+                side_effect=ClientPutRejected(403),
+            ) as put,
+        ):
+            data = Path(temp)
+            active = data / MIGRATION_ENABLE_STATE
+            with self.assertRaises(MigrationError):
+                run_enable(data, NAME, enable_preview(data, NAME)[1]["fingerprint"])
+            raw = active.read_bytes()
+            report = reconcile_intent(data, NAME)
+            self.assertEqual(report["current_client_dns"], "original")
+            self.assertEqual(report["prior_outcome"], "uncertain")
+            with self.assertRaisesRegex(MigrationError, "lacks proof"):
+                reconcile_intent(data, NAME, report["fingerprint"])
+            self.assertEqual(active.read_bytes(), raw)
+            self.assertFalse(list(data.glob("unifi-migration-intent-*.json")))
+            current = {
+                **before[1],
+                "client_dns": "matched",
+                "before_settings_digest": before[1]["expected_settings_digest"],
+            }
+            load.return_value = (before[0], current, *before[2:])
+            changed = reconcile_intent(data, NAME)
+            self.assertEqual(changed["current_client_dns"], "expected_enabled")
+            self.assertEqual(changed["prior_outcome"], "uncertain")
+            with self.assertRaisesRegex(MigrationError, "lacks proof"):
+                reconcile_intent(data, NAME, changed["fingerprint"])
+            self.assertEqual(active.read_bytes(), raw)
+            put.assert_called_once()
+
+    def test_reconcile_fails_on_intent_or_live_drift_and_concurrent_writer(self):
+        before = self.intent_fixture()
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch(
+                "unifi_client_dns_migration.load_context", return_value=before
+            ) as load,
+            patch(
+                "unifi_client_dns_migration.getenv",
+                return_value="/run/secrets/unifi_api_key",
+            ),
+            patch(
+                "unifi_client_dns_migration.get_client_configurations",
+                return_value=self.configurations,
+            ),
+            patch("unifi_client_dns_migration.put_same_value") as put,
+        ):
+            data = Path(temp)
+            active = data / MIGRATION_ENABLE_STATE
+            self.prepare.side_effect = OSError("route blocked")
+            with self.assertRaises(MigrationError):
+                run_enable(data, NAME, enable_preview(data, NAME)[1]["fingerprint"])
+            raw = active.read_bytes()
+            preview = reconcile_intent(data, NAME)
+            with (data / "unifi-apply.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(BlockingIOError):
+                    reconcile_intent(data, NAME, preview["fingerprint"])
+            changed = {**before[1], "policy_digest": "0" * 64}
+            load.return_value = (before[0], changed, *before[2:])
+            with self.assertRaisesRegex(MigrationError, "verification failed"):
+                reconcile_intent(data, NAME, preview["fingerprint"])
+            self.assertEqual(active.read_bytes(), raw)
+
+            def concurrent_change(*_args, **_kwargs):
+                active.write_bytes(raw + b"\n")
+                return before
+
+            load.side_effect = concurrent_change
+            with self.assertRaisesRegex(MigrationError, "intent changed"):
+                reconcile_intent(data, NAME, preview["fingerprint"])
+            self.assertEqual(active.read_bytes(), raw + b"\n")
+            put.assert_not_called()

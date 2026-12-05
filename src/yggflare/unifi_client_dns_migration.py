@@ -2,10 +2,12 @@
 
 import argparse
 import fcntl
+import hashlib
 import hmac
 import http.client
 import ipaddress
 import json
+import secrets
 import signal
 import sys
 from pathlib import Path
@@ -28,6 +30,7 @@ from unifi_client_dns_pilot import (
     ENABLE_STATE,
     STATE,
     ClientPutRejected,
+    prepare_client_put,
     put_same_value,
     settings_digest,
 )
@@ -36,6 +39,13 @@ from unifi_hybrid_dns import ownership
 from unifi_hybrid_status import ACKNOWLEDGEMENTS, MIGRATION_ENABLE_STATE
 from unifi_inventory import mac
 from unifi_legacy_claim import check_policy_dependencies
+from unifi_migration_intent import (
+    NOT_DISPATCHED,
+    archive_and_release,
+    proven_not_dispatched,
+    read_intent,
+    release_generation,
+)
 from unifi_reconcile_plan import fingerprint, load_live, policy_fingerprint
 from yggflare_env import getenv
 
@@ -114,6 +124,8 @@ def migration_inputs(
     if len(rows) != 1:
         raise MigrationError("Client declaration is not unique")
     row = rows[0]
+    if enabled is None:
+        enabled = row["client_dns"] == "matched"
     address = row["address"]
     if (
         row["decision"]
@@ -273,6 +285,9 @@ def enable_preview(data, selected):
             "No policy deletion or independent client DNS proof."
         ),
     }
+    generation = release_generation(data)
+    if generation is not None:
+        report["previous_released_intent"] = generation
     report["fingerprint"] = fingerprint(report)
     encoded = json.dumps(report)
     if any(secret in encoded for secret in (live.key, live.token) if len(secret) >= 8):
@@ -297,6 +312,8 @@ def check_migration_context(data, state, *, enabled):
     live, report, identifier, declaration, ledger = load_context(
         data, state["hostname"], enabled=enabled
     )
+    if enabled is None:
+        enabled = report["client_dns"] == "matched"
     expected_current = (
         state["expected_settings_digest"]
         if enabled
@@ -573,6 +590,56 @@ def recover_enablement(data, selected):
         return verify_enablement(data, path, state)
 
 
+def reconcile_intent(data, selected, approval=None):
+    """Review current state and release only a proven pre-dispatch failure."""
+    path = data / MIGRATION_ENABLE_STATE
+    with (data / "unifi-apply.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            raw, state = read_intent(path, selected)
+        except (ValueError, UnicodeError) as error:
+            raise MigrationError(
+                "Exact unacknowledged migration intent required"
+            ) from error
+        live, current, _, _, _ = check_migration_context(data, state, enabled=None)
+        if read_intent(path, selected)[0] != raw:
+            raise MigrationError(
+                "Migration intent changed while checking live evidence"
+            )
+        disabled = current["client_dns"] == "disabled"
+        not_dispatched = proven_not_dispatched(state)
+        report = {
+            "mode": "client_dns_migration_intent_review",
+            "hostname": selected,
+            "journal_sha256": hashlib.sha256(raw).hexdigest(),
+            "live_fingerprint": current["fingerprint"],
+            "current_client_dns": "original" if disabled else "expected_enabled",
+            "prior_outcome": "proved_not_dispatched" if not_dispatched else "uncertain",
+            "release_eligible": disabled and not_dispatched,
+            "policy": "exact_automatic_policy_retained",
+            "forward": current["forward"],
+            "reverse": current["reverse"],
+        }
+        report["fingerprint"] = fingerprint(report)
+        encoded = json.dumps(report)
+        if any(
+            secret in encoded for secret in (live.key, live.token) if len(secret) >= 8
+        ):
+            raise MigrationError("Migration intent report contains a credential echo")
+        if approval is None:
+            return report
+        if not hmac.compare_digest(report["fingerprint"], approval):
+            raise MigrationError(
+                "Migration intent evidence changed; review a fresh fingerprint"
+            )
+        if not report["release_eligible"]:
+            raise MigrationError(
+                "Migration intent lacks proof of no dispatch with original settings"
+            )
+        archive_and_release(path, raw, report)
+        return "Undispatched migration intent archived. A new enablement requires a fresh approval."
+
+
 def run_enable(data, selected, approval=None):
     if approval is None:
         return enable_preview(data, selected)[1]
@@ -596,6 +663,7 @@ def run_enable(data, selected, approval=None):
             raise MigrationError("Client settings changed before enablement")
         state = {
             "version": 1,
+            "operation_id": secrets.token_hex(16),
             "target": live.target,
             "hostname": selected,
             "address": report["address"],
@@ -614,7 +682,17 @@ def run_enable(data, selected, approval=None):
         }
         write(path, state, durable=True)
         try:
-            state["acknowledgement"] = put_same_value(live, report, identifier)
+            prepared_path = prepare_client_put(live, identifier)
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            state["failure_stage"] = NOT_DISPATCHED
+            write(path, state, durable=True)
+            raise MigrationError(
+                "Migration preparation failed before PUT dispatch"
+            ) from error
+        try:
+            state["acknowledgement"] = put_same_value(
+                live, report, identifier, prepared_path=prepared_path
+            )
         except (OSError, ValueError, http.client.HTTPException) as error:
             if isinstance(error, ClientPutRejected):
                 failure_stage = "gateway_http_status"
@@ -641,15 +719,17 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--enable", action="store_true")
     mode.add_argument("--verify-enable", action="store_true")
+    mode.add_argument("--reconcile-intent", action="store_true")
     mode.add_argument("--review-removal", action="store_true")
     mode.add_argument("--review-rollback", action="store_true")
     mode.add_argument("--verify-rollback", action="store_true")
     args = parser.parse_args()
     signal.alarm(120)
     try:
-        if (args.fingerprint and (not args.enable or args.json)) or (
-            args.verify_enable and args.json
-        ):
+        if (
+            args.fingerprint
+            and (not (args.enable or args.reconcile_intent) or args.json)
+        ) or (args.verify_enable and args.json):
             raise MigrationError("Invalid migration invocation")
         if args.review_removal:
             report = removal_review(Path("/data"), args.hostname)
@@ -659,6 +739,10 @@ def main():
             report = verify_rollback(Path("/data"), args.hostname)
         elif args.verify_enable:
             report = recover_enablement(Path("/data"), args.hostname)
+        elif args.reconcile_intent:
+            if args.fingerprint and not DIGEST.fullmatch(args.fingerprint):
+                raise MigrationError("Intent release requires a SHA-256 fingerprint")
+            report = reconcile_intent(Path("/data"), args.hostname, args.fingerprint)
         elif args.enable:
             report = run_enable(Path("/data"), args.hostname, args.fingerprint)
         else:
@@ -667,6 +751,10 @@ def main():
             print(report)
         elif args.json:
             print(json.dumps(report, indent=2, sort_keys=True))
+        elif args.reconcile_intent:
+            print(f"Client DNS migration intent: {report['prior_outcome']}")
+            print(f"Release eligible: {report['release_eligible']}")
+            print(f"Fingerprint: {report['fingerprint']}")
         elif args.review_removal:
             print(f"Client DNS policy removal review: {report['hostname']}")
             print("Dependencies checked. Policy remains present; review only.")
