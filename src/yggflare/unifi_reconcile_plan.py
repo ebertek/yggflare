@@ -36,6 +36,7 @@ class LiveInputs:
     inputs: str
     comparison: dict
     records: tuple | None = None
+    policies: tuple[dict, ...] = ()
 
 
 def canonical_json(value):
@@ -176,6 +177,7 @@ def load_live(*, stage=None):
         inputs,
         comparison,
         tuple(records),
+        tuple(policies),
     )
 
 

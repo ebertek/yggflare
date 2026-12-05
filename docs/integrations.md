@@ -463,6 +463,8 @@ the gateway or apply changes. Keep its hostname/address output private.
 The automatic planner reports exact declaration exclusions, missing source
 records, ownership conflicts, matching policy configuration, already-resolving
 A/PTR of unknown origin, and forward/reverse review or proposed create.
+An owned policy matches only when its saved ID and recorded policy fields
+agree with the live policy. Replaced or changed policies require review.
 A matching configured policy is not proof of current DNS resolution.
 
 First-seen and continuously eligible timestamps begin with the first

@@ -54,12 +54,16 @@ EXCLUDED = {
 }
 
 
-def project(comparison, targets, ledger, report, exclusions=None):
+def project(
+    comparison, targets, ledger, report, exclusions=None, *, matching_owned_ids
+):
     """Explain exclusions from the exact automatic planner, not a second plan."""
     scoped = {row["hostname"]: row for row in report.get("rows", [])}
     proposed = {(op["domain"], op["ipv4Address"]) for op in report["operations"]}
     owned = {
-        (entry["operation"]["domain"], entry["operation"]["ipv4Address"])
+        (entry["operation"]["domain"], entry["operation"]["ipv4Address"]): entry[
+            "policy_id"
+        ]
         for entry in ledger["owned"]
     }
     names = {name for name, _ in owned}
@@ -76,7 +80,7 @@ def project(comparison, targets, ledger, report, exclusions=None):
         elif pair in owned:
             status = (
                 "owned_matching_policy"
-                if row.get("status") == "matched"
+                if row.get("status") == "matched" and owned[pair] in matching_owned_ids
                 else "owned_review"
             )
         elif pair[0] in names or pair[1] in addresses:

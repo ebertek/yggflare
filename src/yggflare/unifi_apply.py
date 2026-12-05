@@ -612,7 +612,20 @@ def automatic_targets(zone, *, exclusions=None):
 
 
 def save_create_observation(data, live, targets, ledger, report, exclusions):
-    statuses = project(live.comparison, targets, ledger, report, exclusions)
+    policies = {row_id(policy["id"]): policy for policy in live.policies}
+    matching_owned_ids = {
+        entry["policy_id"]
+        for entry in ledger["owned"]
+        if policy_matches(policies.get(entry["policy_id"]), entry["operation"])
+    }
+    statuses = project(
+        live.comparison,
+        targets,
+        ledger,
+        report,
+        exclusions,
+        matching_owned_ids=matching_owned_ids,
+    )
     encoded = json.dumps(list(statuses.items()))
     if any(secret in encoded for secret in (live.key, live.token) if len(secret) >= 8):
         raise ValueError("Create observation contains a credential echo")
