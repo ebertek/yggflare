@@ -6,7 +6,6 @@ import json
 import os
 import re
 import socket
-import stat
 import threading
 import time
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -16,6 +15,7 @@ from pathlib import Path
 import uvicorn
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp_server import GROUPS, build_server, enabled_tools
+from private_files import private_read
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
 from yggflare_env import env_get
@@ -92,26 +92,6 @@ def read_token(path):
     if not TOKEN_PATTERN.fullmatch(token):
         raise ValueError("MCP token must contain 32-256 URL-safe characters")
     return token.encode("ascii")
-
-
-def private_read(path, maximum):
-    """Principal manifests and tokens must be bounded private regular files."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as handle:
-            info = os.fstat(handle.fileno())
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_mode & 0o077
-                or not 0 < info.st_size <= maximum
-            ):
-                raise ValueError("Invalid private MCP credential file")
-            data = handle.read(maximum + 1)
-        if len(data) > maximum:
-            raise ValueError("Invalid private MCP credential file")
-        return data
-    except OSError:
-        raise ValueError("Missing or unreadable private MCP credential file") from None
 
 
 @dataclass(frozen=True, repr=False)

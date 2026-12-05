@@ -46,10 +46,49 @@ basic scrape configuration:
 
 See the [Grafana dashboard](../dashboards/yggflare.json) for an optional import.
 
-**The UI has no built-in authentication.** Restrict direct TCP access with a firewall
-or loopback binding. If you expose it through a proxy, secure the proxy **and**
-prevent bypassing it on the LAN. Cloudflare Access on a hostname alone does not
-protect the listener.
+## Browser sign-in
+
+For a proxied HTTPS installation, enable native password authentication and
+list every exact public or private HTTPS origin that serves Yggflare. Use
+lowercase hostnames, omit the default port and trailing slash, and place the
+preferred origin first. The proxy must preserve the client-facing `Host`
+header. Yggflare uses its configured origin and rejects cross-origin form
+submissions.
+
+```yaml
+YGGFLARE_METRICS_BIND: "127.0.0.1"
+YGGFLARE_METRICS_PORT: "8789"
+YGGFLARE_WEB_AUTH_ENABLED: "true"
+YGGFLARE_WEB_AUTH_ORIGINS: "https://inventory.example.test"
+```
+
+Generate a strong password and retain it in private credential storage. Mount
+only the Argon2id PHC hash at `/run/secrets/web_password_hash` as a regular
+file with mode 0400 or 0600. The expected parameters are Argon2id version 19,
+64 MiB memory, three iterations, one lane, a 16-byte random salt and a
+32-byte hash. To create a hash without typing the password into shell history,
+use the installed project environment:
+
+```sh
+umask 077
+python -c 'from getpass import getpass; from web_auth import HASHER; print(HASHER.hash(getpass()))' > web_password_hash
+```
+
+Every browser data route and export requires a session. Cookies are secure,
+HTTP-only and host-specific. Sessions expire after eight hours and are invalidated
+on sign-out, application restart or password rotation followed by restart.
+The server stores opaque sessions in memory and needs no session-signing key.
+Login is limited globally and by the direct network peer. Clients behind the
+same proxy share its peer limit. Missing or invalid authentication settings
+prevent the listeners from starting.
+
+With authentication enabled, scrape the separate metrics-only listener.
+Select a numeric loopback or monitoring-only bind address and restrict the
+port to the Prometheus source. Update the scrape target before removing the
+previous metrics endpoint. Keep the Web backend restricted to the TLS proxy,
+leave external Access in place when configured, and verify both proxy paths,
+Prometheus and MCP during rollout. To recover, restore the previous reviewed
+configuration and immutable image together with the previous scraper target.
 
 ### Operator views
 
