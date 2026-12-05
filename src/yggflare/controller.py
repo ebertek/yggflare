@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from backup import create_snapshot, prune_snapshots
@@ -194,7 +195,7 @@ def job_label(script):
     }.get(Path(script).name, "Scheduled job")
 
 
-def run(args, *, env=None, unifi_noop_log=None):
+def run(args, *, env=None, unifi_noop_log=None, worker=None):
     component = (
         "probe"
         if Path(args[1]).name == "probe_inventory.py"
@@ -227,6 +228,8 @@ def run(args, *, env=None, unifi_noop_log=None):
         start_new_session=True,
     ) as process:
         try:
+            if worker is not None:
+                worker.attach(process)
             assert process.stdout is not None
             for line in process.stdout:
                 line = line.rstrip("\n")
@@ -241,6 +244,8 @@ def run(args, *, env=None, unifi_noop_log=None):
                 log("info", component, line)
             try:
                 exit_code = process.wait(timeout=3300)
+                if worker is not None and worker.stopping.is_set():
+                    raise ShutdownRequested(signal.SIGTERM)
             except subprocess.TimeoutExpired as error:
                 raise RuntimeError(f"Command timed out: {args[1]}") from error
         except BaseException:
@@ -255,6 +260,9 @@ def run(args, *, env=None, unifi_noop_log=None):
                 f"{label} interrupted after {time.monotonic() - started:.1f}s",
             )
             raise
+        finally:
+            if worker is not None:
+                worker.detach(process)
     pending = (
         Path(args[1]).name == "unifi_apply.py"
         and exit_code == DNS_VERIFICATION_PENDING_EXIT
@@ -447,7 +455,7 @@ def unifi_apply_interval(environ):
     return int(raw)
 
 
-def run_unifi_apply(interval, noop_log=None):
+def run_unifi_apply(interval, noop_log=None, *, worker=None):
     """Schedule pending verification separately from new creates and failures."""
     delay = interval
     try:
@@ -456,6 +464,7 @@ def run_unifi_apply(interval, noop_log=None):
                 run(
                     [sys.executable, "/app/unifi_apply.py", "--automatic"],
                     unifi_noop_log=noop_log,
+                    **({"worker": worker} if worker is not None else {}),
                 )
             except JobPending:
                 delay = UNIFI_PENDING_INTERVAL
@@ -466,7 +475,76 @@ def run_unifi_apply(interval, noop_log=None):
     return delay
 
 
+class UniFiWorker:
+    """Optional independent writer; share a gate with scheduled CF and backup."""
+
+    def __init__(self, interval):
+        self.interval = interval
+        self.gate = threading.Lock()
+        self.stopping = threading.Event()
+        self.child_lock = threading.Lock()
+        self.process = None
+        self.thread = threading.Thread(
+            target=self.loop, name="yggflare-unifi-apply", daemon=True
+        )
+        self.started = False
+
+    def start(self):
+        self.thread.start()
+        self.started = True
+
+    def attach(self, process):
+        with self.child_lock:
+            self.process = process
+            if self.stopping.is_set():
+                raise ShutdownRequested(signal.SIGTERM)
+
+    def detach(self, process):
+        with self.child_lock:
+            if self.process is process:
+                self.process = None
+
+    def loop(self):
+        noop_log = UniFiNoopLog()
+        try:
+            while not self.stopping.is_set():
+                with self.gate:
+                    if self.stopping.is_set():
+                        return
+                    delay = run_unifi_apply(
+                        self.interval, noop_log, worker=self
+                    )
+                if self.stopping.wait(delay):
+                    return
+        except ShutdownRequested:
+            return
+
+    def stop(self):
+        self.stopping.set()
+        with self.child_lock:
+            if self.process is not None:
+                stop_child_group(self.process)
+        if self.started:
+            self.thread.join(timeout=SHUTDOWN_GRACE_SECONDS + 2)
+            if self.thread.is_alive():
+                raise RuntimeError("Independent UniFi worker did not stop")
+
+
 def run_scheduler(listener=None):
+    enabled = getenv("YGGFLARE_UNIFI_INDEPENDENT_WORKER", "false")
+    if enabled not in ("true", "false"):
+        raise ValueError("YGGFLARE_UNIFI_INDEPENDENT_WORKER must be true or false")
+    worker = None
+    if enabled == "true" and getenv("YGGFLARE_UNIFI_AUTO_APPLY") == "true":
+        worker = UniFiWorker(unifi_apply_interval(os.environ))
+    try:
+        scheduler_loop(listener, worker)
+    finally:
+        if worker is not None:
+            worker.stop()
+
+
+def scheduler_loop(listener, worker):
     threading.Thread(target=heartbeat_loop, daemon=True).start()
     web_enabled = getenv("YGGFLARE_WEB_ENABLED", "false") == "true"
     if web_enabled:
@@ -515,6 +593,8 @@ def run_scheduler(listener=None):
     while True:
         if listener is not None and not listener.is_alive():
             raise RuntimeError("MCP listener stopped unexpectedly")
+        if worker is not None and worker.started and not worker.thread.is_alive():
+            raise RuntimeError("Independent UniFi worker stopped unexpectedly")
         now = dt.datetime.now(dt.timezone.utc)
         periodic = now >= next_cloud
         reasons = (
@@ -529,8 +609,9 @@ def run_scheduler(listener=None):
             trigger = "scheduled" if periodic else ", ".join(reasons)
             log("info", "cloudflare", f"Reconciliation triggered: {trigger}")
             try:
-                with tracked("cloudflare_cycle"):
-                    cloudflare_run()
+                with worker.gate if worker is not None else nullcontext():
+                    with tracked("cloudflare_cycle"):
+                        cloudflare_run()
             except Exception as error:
                 log("error", "cloudflare", f"Cycle failed: {error}")
             if web_enabled or listener is not None:
@@ -545,6 +626,9 @@ def run_scheduler(listener=None):
                     )
             last_cloud_completed = time.monotonic()
             next_cloud = dt.datetime.now(dt.timezone.utc) + CLOUD_INTERVAL
+        if worker is not None and not worker.started:
+            # Keep the first scheduled Cloudflare reconciliation ahead of DNS.
+            worker.start()
         if getenv("YGGFLARE_TRAEFIK_API_URL") and time.monotonic() >= next_traefik:
             try:
                 with tracked("traefik"):
@@ -571,7 +655,7 @@ def run_scheduler(listener=None):
                         f"{adapter} presentation refresh failed; previous snapshot retained",
                     )
                 next_integration[adapter] = time.monotonic() + INTEGRATION_INTERVAL
-        if unifi_auto_apply and time.monotonic() >= next_unifi_apply:
+        if worker is None and unifi_auto_apply and time.monotonic() >= next_unifi_apply:
             delay = run_unifi_apply(unifi_interval, unifi_noop_log)
             next_unifi_apply = time.monotonic() + delay
         if unifi_ipv6_enabled == "true" and time.monotonic() >= next_unifi_ipv6:
@@ -600,12 +684,13 @@ def run_scheduler(listener=None):
         if (current_utc.hour, current_utc.minute) >= (4, 0):
             if last_backup_day != backup_day:
                 try:
-                    with tracked("backup"):
-                        archive = create_snapshot(
-                            CONFIG, DATA, BACKUP, Path("/run/secrets")
-                        )
-                        prune_snapshots(BACKUP)
-                        log("info", "backup", f"Snapshot created: {archive.name}")
+                    with worker.gate if worker is not None else nullcontext():
+                        with tracked("backup"):
+                            archive = create_snapshot(
+                                CONFIG, DATA, BACKUP, Path("/run/secrets")
+                            )
+                            prune_snapshots(BACKUP)
+                            log("info", "backup", f"Snapshot created: {archive.name}")
                     last_backup_day = backup_day
                     backup_marker.write_text(last_backup_day + "\n", encoding="utf-8")
                 except Exception as error:
