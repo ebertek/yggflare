@@ -198,10 +198,10 @@ automatically owned policy with no metadata or exactly the documented
 operation. A disabled DNS name must be empty or already match the desired
 hostname. It binds the existing policy and client settings, expected enabled
 settings, declarations and ownership to an evidence fingerprint. The preview reports whether the
-original disabled DNS name is omitted, null, empty or retained. Confirm a
-supported way to restore that exact shape before approving enablement.
-The report only exposes the reviewed DNS evidence. Generate a separate
-approval with the enablement preview.
+original disabled DNS name is omitted, null, empty or retained. Use that
+shape to plan restoration. Verify exact restoration with the policy present
+before approving any withdrawal. Generate a separate approval with the
+enablement preview.
 
 ## Client DNS migration enablement
 
