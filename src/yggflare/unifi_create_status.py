@@ -100,8 +100,9 @@ def saved(data, now=None):
         or not 120 <= gap <= 7260
         or type(document.get("complete")) is not bool
         or document.get("reason")
-        not in {"observed", "mutation", "pending", "retirement", "failed"}
+        not in ("observed", "mutation", "pending", "retirement", "failed")
         or not isinstance(document.get("target"), str)
+        or document["complete"] != (document["reason"] == "observed")
     ):
         return {}
     seen = set()
@@ -145,7 +146,9 @@ def saved(data, now=None):
                 return {}
         for field in ("eligible_since", "unfulfilled_since"):
             value = row.get(field)
-            if value is not None and not valid_time(value, observed):
+            if value is not None and (
+                not valid_time(value, observed) or value < row["first_seen"]
+            ):
                 return {}
         if (row.get("eligible_since") is not None) != (
             row["status"] == "proposed_create"
@@ -269,7 +272,10 @@ def mark_verified(data, target, operation, *, now=None):
 
 def aggregate(data, now=None):
     now = time.time() if now is None else now
-    document = saved(data, now)
+    return summarize(saved(data, now), now)
+
+
+def summarize(document, now):
     fresh = bool(
         document
         and document["complete"]
@@ -296,12 +302,17 @@ EVENTS = (
 )
 
 
-def lifecycle(data, now=None):
+def lifecycle(data, now=None, *, target=None):
     """Read bounded private per-policy timestamps; legacy entries stay unknown."""
     now = time.time() if now is None else now
     document = read(data / LIFECYCLE_FILE)
     items = document.get("policies")
-    if not isinstance(items, dict) or len(items) > MAX_ROWS:
+    if (
+        not isinstance(document.get("target"), str)
+        or (target is not None and document["target"] != target)
+        or not isinstance(items, dict)
+        or len(items) > MAX_ROWS
+    ):
         return {}
     for identifier, item in items.items():
         if (
@@ -319,7 +330,7 @@ def lifecycle(data, now=None):
     return items
 
 
-def record_event(data, entry, event, *, now=None):
+def record_event(data, entry, event, *, target, now=None):
     """Record an observed durable milestone; never infer one from a later event."""
     if event not in EVENTS:
         raise ValueError("Unknown create lifecycle event")
@@ -328,7 +339,7 @@ def record_event(data, entry, event, *, now=None):
     if row_id(identifier) != identifier:
         raise ValueError("Invalid lifecycle policy ID")
     operation = entry["operation"]
-    items = lifecycle(data, now)
+    items = lifecycle(data, now, target=target)
     identity = {
         "hostname": operation["domain"],
         "address": operation["ipv4Address"],
@@ -343,7 +354,11 @@ def record_event(data, entry, event, *, now=None):
         )
         for key in oldest[: len(items) - MAX_ROWS]:
             del items[key]
-    write(data / LIFECYCLE_FILE, {"version": 1, "policies": items}, durable=True)
+    write(
+        data / LIFECYCLE_FILE,
+        {"version": 1, "target": target, "policies": items},
+        durable=True,
+    )
 
 
 def scheduler_settings():
@@ -362,8 +377,9 @@ def private_report(data, selected=""):
     """Local operator-only evidence. Never expose raw ledger or resource IDs."""
     if selected and hostname(selected) != selected:
         raise ValueError("Invalid selected hostname")
-    document = saved(data)
-    summary = aggregate(data)
+    now = time.time()
+    document = saved(data, now)
+    summary = summarize(document, now)
     rows = [
         row
         for row in document.get("rows", [])
@@ -371,7 +387,7 @@ def private_report(data, selected=""):
     ]
     events = [
         item
-        for item in lifecycle(data).values()
+        for item in lifecycle(data, now, target=document.get("target")).values()
         if not selected or item["hostname"] == selected
     ]
     return {
