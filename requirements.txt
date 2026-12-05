@@ -11,3 +11,6 @@ prometheus-client>=0.22,<1
 
 # Direct gateway DNS queries with validated replies and TCP fallback.
 dnspython>=2.7,<3
+
+# Argon2id verification for optional native Web authentication.
+argon2-cffi>=25.1,<26
