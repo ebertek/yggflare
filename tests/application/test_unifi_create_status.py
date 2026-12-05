@@ -53,8 +53,11 @@ class CreateStatusTests(unittest.TestCase):
         rows = [{"hostname": NAME, "address": OTHER_ADDRESS, "status": "candidate"}]
         excluded = {OTHER_PAIR: "declaration_shared_address"}
         result = status.project(
-            {"rows": rows}, {PAIR}, {"owned": []},
-            {"operations": []}, excluded,
+            {"rows": rows},
+            {PAIR},
+            {"owned": []},
+            {"operations": []},
+            excluded,
         )
         self.assertEqual(result[PAIR], "source_address_mismatch")
         self.assertEqual(result[OTHER_PAIR], "declaration_shared_address")
@@ -63,7 +66,8 @@ class CreateStatusTests(unittest.TestCase):
         self.assertEqual(aggregate["unfulfilled_since"], 1000)
         self.assertIsNone(aggregate["eligible_since"])
         row = next(
-            row for row in status.saved(self.data, now=1000)["rows"]
+            row
+            for row in status.saved(self.data, now=1000)["rows"]
             if row["hostname"] == OTHER
         )
         self.assertIsNone(row["unfulfilled_since"])
@@ -134,8 +138,12 @@ class CreateStatusTests(unittest.TestCase):
     def test_lifecycle_does_not_backdate_unknown_acknowledgement(self):
         entry = {"operation": OPERATION, "policy_id": str(UUID(int=2))}
         status.record_event(self.data, entry, "verified_at", target=TARGET, now=1000)
-        status.record_event(self.data, entry, "notice_accepted_at", target=TARGET, now=1010)
-        status.record_event(self.data, entry, "notice_accepted_at", target=TARGET, now=1020)
+        status.record_event(
+            self.data, entry, "notice_accepted_at", target=TARGET, now=1010
+        )
+        status.record_event(
+            self.data, entry, "notice_accepted_at", target=TARGET, now=1020
+        )
         item = status.lifecycle(self.data, now=1020)[entry["policy_id"]]
         self.assertNotIn("acknowledged_at", item)
         self.assertEqual(item["verified_at"], 1000)

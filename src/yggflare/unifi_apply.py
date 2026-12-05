@@ -377,7 +377,10 @@ def deliver_notice(path, ledger):
         write(path, ledger, durable=True)
         if not entry.get("notice_kind"):
             observe_safely(
-                record_event, path.parent, entry, f"notice_{entry['notice']}_at",
+                record_event,
+                path.parent,
+                entry,
+                f"notice_{entry['notice']}_at",
                 target=ledger["target"],
             )
         if not accepted:
@@ -595,7 +598,10 @@ def automatic_targets(zone, *, exclusions=None):
             Path("/config/static-hosts.json"), required=True
         )
         return declared_targets(
-            services, static_hosts, zone, network("YGGFLARE_DOCKER_CIDR"),
+            services,
+            static_hosts,
+            zone,
+            network("YGGFLARE_DOCKER_CIDR"),
             exclusions=exclusions,
         )
     except Exception:
@@ -735,7 +741,9 @@ def run_locked(data, selected, approval, automatic, progress, *, first):
                 "A verified manual pilot is required before automatic creates"
             )
         exclusions = {}
-        targets = automatic_targets(live.comparison["source_zone"], exclusions=exclusions)
+        targets = automatic_targets(
+            live.comparison["source_zone"], exclusions=exclusions
+        )
         eligible = [
             row
             for row in live.comparison["rows"]
@@ -806,7 +814,11 @@ def run_locked(data, selected, approval, automatic, progress, *, first):
     )
     write(ledger_path, ledger, durable=True)
     observe_safely(
-        record_event, data, ledger["pending"], "acknowledged_at", target=ledger["target"]
+        record_event,
+        data,
+        ledger["pending"],
+        "acknowledged_at",
+        target=ledger["target"],
     )
     progress.stage = "post-create verification"
     confirm_pending(ledger_path, ledger, live)
