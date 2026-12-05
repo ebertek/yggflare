@@ -273,7 +273,7 @@ def policy_matches(policy, operation):
     )
 
 
-def migration_policy_matches(policy, operation):
+def owned_policy_matches(policy, operation):
     """Recognize only the exact owned A policy and known response metadata."""
     return (
         policy_matches(policy, operation)
@@ -433,7 +433,7 @@ def pending_dns_missing(entry, live):
     ):
         raise ApplyError("Previous policy reappeared; writes remain blocked")
     if repair and (
-        matches[0].get("metadata") not in (None, {})
+        not owned_policy_matches(matches[0], operation)
         or not repair_desired(live, name, address)
         or (name, address) not in automatic_targets(live.comparison["source_zone"])
     ):
@@ -885,11 +885,7 @@ def repair_review(live, ledger, selected, policies, targets):
     remaining = policies
     if matching_id:
         current = matching_id[0]
-        if (
-            len(matching_id) != 1
-            or not policy_matches(current, old_op)
-            or current.get("metadata") not in (None, {})
-        ):
+        if len(matching_id) != 1 or not owned_policy_matches(current, old_op):
             raise ApplyError("Owned policy was modified externally; review required")
         if address == old_op["ipv4Address"]:
             raise ApplyError("Owned policy already matches the declared address")
@@ -977,9 +973,8 @@ def update_policy(live, key, identifier, operation):
     finally:
         conn.close()
     if (
-        not policy_matches(updated, operation)
+        not owned_policy_matches(updated, operation)
         or row_id(updated.get("id")) != identifier
-        or updated.get("metadata") not in (None, {})
     ):
         raise ApplyError("Update acknowledgement does not match the reviewed policy")
     return identifier

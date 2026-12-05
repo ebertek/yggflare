@@ -118,8 +118,27 @@ class UniFiRepairTests(unittest.TestCase):
             self.preview()
         self.assertEqual(apply.load_ledger(self.path, self.before.target), self.ledger)
 
+    def test_repair_accepts_only_the_known_gateway_origin(self):
+        known = {"origin": "USER_DEFINED"}
+        current = [{**policy(OLD), "metadata": known}]
+        self.assertEqual(self.preview(live(NEW, current), current)["action"], "update")
+        for change in (
+            {"metadata": {"origin": "OTHER"}},
+            {"metadata": {**known, "other": True}},
+            {"unexpectedField": True},
+        ):
+            with self.subTest(change=change):
+                modified = [{**current[0], **change}]
+                with self.assertRaisesRegex(apply.ApplyError, "modified externally"):
+                    self.preview(live(NEW, modified), modified)
+
     def test_update_journals_before_put_and_replaces_only_after_verification(self):
-        report = self.preview()
+        metadata = {"origin": "USER_DEFINED"}
+        before = [{**policy(OLD), "metadata": metadata}]
+        after = [{**policy(NEW), "metadata": metadata}]
+        self.before = live(NEW, before)
+        self.after = live(NEW, after)
+        report = self.preview(self.before, before)
 
         def acknowledge(state, key, identifier, operation):
             journal = apply.load_ledger(self.path, state.target)
@@ -133,9 +152,7 @@ class UniFiRepairTests(unittest.TestCase):
             patch.object(
                 apply, "load_live", side_effect=[self.before, self.before, self.after]
             ),
-            patch.object(
-                apply, "all_rows", side_effect=[[policy(OLD)]] * 3 + [[policy(NEW)]]
-            ),
+            patch.object(apply, "all_rows", side_effect=[before] * 3 + [after]),
             patch.object(apply, "update_policy", side_effect=acknowledge) as put,
             patch.object(apply, "create_policy") as post,
         ):
@@ -247,7 +264,9 @@ class UniFiRepairTests(unittest.TestCase):
             conn = connect.return_value
             response = conn.getresponse.return_value
             response.status = 200
-            response.read.return_value = json.dumps(policy(NEW)).encode()
+            response.read.return_value = json.dumps(
+                {**policy(NEW), "metadata": {"origin": "USER_DEFINED"}}
+            ).encode()
             self.assertEqual(
                 apply.update_policy(self.before, self.before.key, POLICY, operation),
                 POLICY,

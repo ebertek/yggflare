@@ -15,7 +15,7 @@ from unifi_api import all_rows, get_client_configurations
 from unifi_apply import (
     automatic_targets,
     load_ledger,
-    migration_policy_matches,
+    owned_policy_matches,
     policy_matches,
 )
 from unifi_client_dns import configuration_index, review
@@ -63,9 +63,7 @@ def migration_policy_supported(name, policies, ledger):
         entry for entry in ledger["owned"] if entry["operation"]["domain"] == name
     )
     matched = [policy for policy in policies if policy.get("id") == owned["policy_id"]]
-    return len(matched) == 1 and migration_policy_matches(
-        matched[0], owned["operation"]
-    )
+    return len(matched) == 1 and owned_policy_matches(matched[0], owned["operation"])
 
 
 def client_choice(row, owner, policy, pending, pilot_verified):

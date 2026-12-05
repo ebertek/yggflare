@@ -21,7 +21,7 @@ from unifi_apply import (
     ApplyError,
     automatic_targets,
     load_ledger,
-    migration_policy_matches,
+    owned_policy_matches,
 )
 from unifi_client_dns import declared_mac, review
 from unifi_client_dns_pilot import (
@@ -150,7 +150,7 @@ def migration_inputs(
     owned = related[0]
     operation = owned["operation"]
     matched = [item for item in policies if item.get("id") == owned["policy_id"]]
-    if len(matched) != 1 or not migration_policy_matches(matched[0], operation):
+    if len(matched) != 1 or not owned_policy_matches(matched[0], operation):
         raise MigrationError("Owned policy has unsupported or modified fields")
     expected = {
         **client,

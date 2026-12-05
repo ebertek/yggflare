@@ -503,7 +503,10 @@ The preview requires a verified ownership entry, one unique in-LAN
 Cloudflare A record and an exact Compose/static-inventory declaration.
 An unchanged owned policy can be updated to a new address using its
 existing ID. A missing owned policy can be recreated if no replacement
-or conflicting policy exists. Externally modified policies require review.
+or conflicting policy exists. Repair accepts the gateway's exact
+`USER_DEFINED` origin metadata when the policy matches the journal.
+Unknown metadata, extra fields and externally modified policies require
+review.
 
 Pause concurrent policy edits. The writer rechecks the fingerprint,
 live policy list and declaration, then journals intent before one
