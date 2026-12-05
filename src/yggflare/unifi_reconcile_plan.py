@@ -131,15 +131,23 @@ def policy_fingerprint(policies):
     return fingerprint(sorted(map(canonical_json, policies)))
 
 
-def load_live():
+def load_live(*, stage=None):
+    if stage is not None:
+        stage("configuration and credentials")
     config = settings(os.environ)
     zone = domain("YGGFLARE_INTERNAL_DOMAIN")
     lan = network("YGGFLARE_LAN_CIDR")
     token = api_token()
     key = credentials("unifi")[0]
+    if stage is not None:
+        stage("Cloudflare source read")
     records = cloudflare_records(zone, token)
+    if stage is not None:
+        stage("UniFi site and policy read")
     site = select_site(config, key)
     policies = all_rows(config, key, "dns", site)
+    if stage is not None:
+        stage("live comparison validation")
     comparison = plan(records, policies, zone, lan)
     target = fingerprint(
         {
