@@ -95,7 +95,8 @@ def saved(data, now=None):
         or type(gap) is not int
         or not 120 <= gap <= 7260
         or type(document.get("complete")) is not bool
-        or document.get("reason") not in {"observed", "mutation", "pending", "retirement", "failed"}
+        or document.get("reason")
+        not in {"observed", "mutation", "pending", "retirement", "failed"}
         or not isinstance(document.get("target"), str)
     ):
         return {}
@@ -137,8 +138,7 @@ def saved(data, now=None):
         ):
             return {}
         if (row.get("unfulfilled_since") is not None) != (
-            row["status"] not in SATISFIED
-            and row["status"] != "declaration_excluded"
+            row["status"] not in SATISFIED and row["status"] != "declaration_excluded"
         ):
             return {}
     return document
@@ -156,10 +156,10 @@ def observe(data, target, statuses, *, now=None, interval=60):
     old_rows = {
         (row["hostname"], row["address"]): row for row in previous.get("rows", [])
     }
-    continuous = (
-        previous.get("reason") in {"observed", "mutation"}
-        and now - previous.get("observed_at", 0) <= min(gap, previous.get("max_gap", gap))
-    )
+    continuous = previous.get("reason") in {
+        "observed",
+        "mutation",
+    } and now - previous.get("observed_at", 0) <= min(gap, previous.get("max_gap", gap))
     rows = []
     for (name, address), status in sorted(
         statuses.items(), key=lambda item: (item[0][0], item[0][1] or "")
@@ -212,7 +212,8 @@ def invalidate(data, reason="failed"):
     document = saved(data)
     if document and (document["complete"] or document["reason"] != reason):
         write(
-            data / FILE, {**document, "complete": False, "reason": reason},
+            data / FILE,
+            {**document, "complete": False, "reason": reason},
             durable=True,
         )
 
