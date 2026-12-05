@@ -1,0 +1,224 @@
+"""Private, bounded observations of the automatic DNS create planner.
+
+This evidence never authorizes a write. Only fixed aggregate values leave
+the private state directory through metrics.
+"""
+
+import math
+import time
+from collections import Counter
+
+from traefik_inventory import read, write
+
+FILE = "unifi-create-observations.json"
+MAX_ROWS = 4000
+MAX_TRANSITIONS = 8
+STATUSES = (
+    "already_resolves",
+    "ambiguous_forward",
+    "ambiguous_reverse",
+    "additional_address_or_alias",
+    "configured_lan_boundary",
+    "declaration_excluded",
+    "forward_review",
+    "forwarding_or_wildcard_conflict",
+    "local_conflict",
+    "matched",
+    "out_of_scope",
+    "outside_configured_lan",
+    "owned_address_conflict",
+    "owned_matching_policy",
+    "owned_review",
+    "proposed_create",
+    "proxied_or_unknown",
+    "reverse_review",
+    "source_missing",
+    "unresolved_reverse",
+    "unsupported_name",
+    "unknown",
+)
+SATISFIED = {"matched", "owned_matching_policy", "already_resolves"}
+
+
+def project(comparison, targets, ledger, report):
+    """Explain exclusions from the exact automatic planner, not a second plan."""
+    scoped = {row["hostname"]: row for row in report.get("rows", [])}
+    proposed = {
+        (op["domain"], op["ipv4Address"]) for op in report["operations"]
+    }
+    owned = {
+        (entry["operation"]["domain"], entry["operation"]["ipv4Address"])
+        for entry in ledger["owned"]
+    }
+    names = {name for name, _ in owned}
+    addresses = {address for _, address in owned}
+    rows = {}
+    seen = set()
+    for row in comparison["rows"]:
+        pair = (row["hostname"], row["address"])
+        seen.add(pair)
+        if pair not in targets:
+            status = "declaration_excluded"
+        elif pair in owned:
+            status = (
+                "owned_matching_policy"
+                if row.get("status") == "matched"
+                else "owned_review"
+            )
+        elif pair[0] in names or pair[1] in addresses:
+            status = "owned_address_conflict"
+        elif pair in proposed:
+            status = "proposed_create"
+        else:
+            status = scoped.get(pair[0], {}).get("status", "unknown")
+        rows[pair] = status if status in STATUSES else "unknown"
+    for pair in targets - seen:
+        rows[pair] = "source_missing"
+    return rows
+
+
+def valid_time(value, now):
+    return (
+        type(value) in (int, float)
+        and math.isfinite(value)
+        and 0 < value <= now
+    )
+
+
+def saved(data, now=None):
+    """Validate private state before using timestamps or exposing aggregates."""
+    now = time.time() if now is None else now
+    document = read(data / FILE)
+    rows = document.get("rows")
+    observed = document.get("observed_at")
+    gap = document.get("max_gap")
+    if (
+        not isinstance(rows, list)
+        or len(rows) > MAX_ROWS
+        or not valid_time(observed, now)
+        or type(gap) is not int
+        or not 90 <= gap <= 7260
+        or type(document.get("complete")) is not bool
+        or not isinstance(document.get("target"), str)
+    ):
+        return {}
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            return {}
+        name, address = row.get("hostname"), row.get("address")
+        if (
+            not isinstance(name, str)
+            or not 0 < len(name) <= 253
+            or (address is not None and (
+                not isinstance(address, str) or len(address) > 15
+            ))
+            or (name, address) in seen
+            or row.get("status") not in STATUSES
+            or not valid_time(row.get("first_seen"), observed)
+            or not valid_time(row.get("status_since"), observed)
+            or row["first_seen"] > row["status_since"]
+            or not isinstance(row.get("transitions"), list)
+            or len(row["transitions"]) > MAX_TRANSITIONS
+        ):
+            return {}
+        seen.add((name, address))
+        for transition in row["transitions"]:
+            if (
+                not isinstance(transition, dict)
+                or transition.get("status") not in STATUSES
+                or not valid_time(transition.get("at"), observed)
+            ):
+                return {}
+        for field in ("eligible_since", "unfulfilled_since"):
+            value = row.get(field)
+            if value is not None and not valid_time(value, observed):
+                return {}
+    return document
+
+
+def observe(data, target, statuses, *, now=None, interval=60):
+    """Observe current identities only; never backdate across an evidence gap."""
+    now = time.time() if now is None else now
+    gap = 2 * interval + 60
+    if len(statuses) > MAX_ROWS or not 120 <= gap <= 7260:
+        raise ValueError("Invalid create observation scope")
+    previous = saved(data, now)
+    if previous.get("target") != target:
+        previous = {}
+    old_rows = {
+        (row["hostname"], row["address"]): row
+        for row in previous.get("rows", [])
+    }
+    continuous = (
+        previous.get("complete", False)
+        and now - previous.get("observed_at", 0) <= gap
+    )
+    rows = []
+    for (name, address), status in sorted(
+        statuses.items(), key=lambda item: (item[0][0], item[0][1] or "")
+    ):
+        old = old_rows.get((name, address), {})
+        same = continuous and old.get("status") == status
+        transitions = old.get("transitions", [])
+        if not same:
+            transitions = transitions + [{"at": now, "status": status}]
+        unfulfilled = status not in SATISFIED and status != "declaration_excluded"
+        rows.append(
+            {
+                "hostname": name,
+                "address": address,
+                "status": status,
+                "first_seen": old.get("first_seen", now),
+                "status_since": old["status_since"] if same else now,
+                "eligible_since": (
+                    old.get("eligible_since") or now
+                    if same and status == "proposed_create"
+                    else now if status == "proposed_create" else None
+                ),
+                "unfulfilled_since": (
+                    (old.get("unfulfilled_since") if continuous else None) or now
+                    if unfulfilled else None
+                ),
+                "transitions": transitions[-MAX_TRANSITIONS:],
+            }
+        )
+    write(
+        data / FILE,
+        {
+            "version": 1,
+            "target": target,
+            "observed_at": now,
+            "max_gap": gap,
+            "complete": True,
+            "rows": rows,
+        },
+        durable=True,
+    )
+
+
+def invalidate(data):
+    """Preserve historical evidence but do not advertise stale eligibility."""
+    document = saved(data)
+    if document and document["complete"]:
+        write(data / FILE, {**document, "complete": False}, durable=True)
+
+
+def aggregate(data, now=None):
+    now = time.time() if now is None else now
+    document = saved(data, now)
+    fresh = bool(
+        document
+        and document["complete"]
+        and now - document["observed_at"] <= document["max_gap"]
+    )
+    result = {"available": bool(document), "fresh": fresh}
+    if not fresh:
+        return result
+    rows = document["rows"]
+    counts = Counter(row["status"] for row in rows)
+    result["counts"] = {status: counts[status] for status in STATUSES}
+    for key in ("eligible_since", "unfulfilled_since"):
+        timestamps = [row[key] for row in rows if row.get(key) is not None]
+        result[key] = min(timestamps) if timestamps else None
+    return result
