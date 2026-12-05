@@ -34,9 +34,7 @@ class CreateStatusTests(unittest.TestCase):
             "rows": [{"hostname": NAME, "status": "already_resolves"}],
             "operations": [],
         }
-        result = status.project(
-            {"rows": rows}, {PAIR, missing}, {"owned": []}, report
-        )
+        result = status.project({"rows": rows}, {PAIR, missing}, {"owned": []}, report)
         self.assertEqual(
             result,
             {
@@ -64,9 +62,7 @@ class CreateStatusTests(unittest.TestCase):
         self.assertEqual(result[(OTHER, ADDRESS)], "owned_address_conflict")
         rows[0]["status"] = "local_conflict"
         self.assertEqual(
-            status.project(
-                {"rows": rows}, {PAIR}, ledger, {"operations": []}
-            )[PAIR],
+            status.project({"rows": rows}, {PAIR}, ledger, {"operations": []})[PAIR],
             "owned_review",
         )
 
@@ -152,7 +148,5 @@ class CreateStatusTests(unittest.TestCase):
             },
         ):
             self.assertEqual(status.scheduler_settings(), (True, 4140))
-        with patch.dict(
-            os.environ, {"YGGFLARE_UNIFI_APPLY_INTERVAL_SECONDS": "bogus"}
-        ):
+        with patch.dict(os.environ, {"YGGFLARE_UNIFI_APPLY_INTERVAL_SECONDS": "bogus"}):
             self.assertIsNone(status.scheduler_settings()[1])
