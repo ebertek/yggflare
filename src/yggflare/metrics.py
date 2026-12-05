@@ -22,6 +22,7 @@ from probe_inventory import saved as saved_probes
 from traefik_inventory import saved as saved_traefik
 from unifi_create_status import STATUSES as CREATE_STATUSES
 from unifi_create_status import aggregate as create_aggregate
+from unifi_create_status import scheduler_settings
 from unifi_hybrid_status import BACKENDS, CAPACITY, CLIENT_COUNTS
 from unifi_hybrid_status import saved as saved_unifi_hybrid
 from unifi_inventory import uplink_counts
@@ -434,12 +435,23 @@ def render(config, data, now=None):
                     )
                 )
     creates = create_aggregate(Path(data), now=now)
+    create_enabled, create_delay = scheduler_settings()
     values.extend(
         [
             (
                 "yggflare_unifi_create_observation_available",
                 "Saved automatic create observation is available",
                 creates["available"],
+            ),
+            (
+                "yggflare_unifi_create_scheduler_enabled",
+                "Automatic UniFi create scheduling configured",
+                create_enabled,
+            ),
+            (
+                "yggflare_unifi_create_scheduler_delay_threshold_seconds",
+                "Configured scheduler age warning threshold",
+                create_delay,
             ),
             (
                 "yggflare_unifi_create_observation_fresh",
@@ -449,6 +461,13 @@ def render(config, data, now=None):
         ]
     )
     if creates["fresh"]:
+        values.append(
+            (
+                "yggflare_unifi_create_observation_timestamp_seconds",
+                "Full automatic planner observation time",
+                creates["sampled_at"],
+            )
+        )
         for status in CREATE_STATUSES:
             values.append(
                 (
