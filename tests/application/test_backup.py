@@ -87,6 +87,58 @@ class BackupTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Restored UniFi"):
                 restore_test(archive, root / "scratch")
 
+    def test_restore_retains_pending_unifi_migration_and_checks_bound_gateway(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config, data = root / "config", root / "data"
+            config.mkdir()
+            data.mkdir()
+            (config / "static-hosts.json").write_text('{"version":1,"hosts":[]}')
+            target = "a" * 64
+            (data / "unifi-ownership.json").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "target": target,
+                        "owned": [],
+                        "pending": None,
+                        "pilot_verified": False,
+                    }
+                )
+            )
+            migration = {
+                "version": 1,
+                "target": target,
+                "hostname": "client.example.test",
+                "status": "pending",
+                "stage": "intent",
+                **dict.fromkeys(
+                    (
+                        "fingerprint",
+                        "preflight_fingerprint",
+                        "pilot_fingerprint",
+                        "policy_digest",
+                        "before_settings_digest",
+                        "expected_settings_digest",
+                        "declaration_digest",
+                    ),
+                    "b" * 64,
+                ),
+            }
+            path = data / "unifi-client-dns-migration-enable.json"
+            path.write_text(json.dumps(migration))
+            original = path.read_bytes()
+            archive = create_snapshot(config, data, root / "backup")
+            result = restore_test(archive, root / "scratch")
+            self.assertEqual(result["unifi_migration_enablement"], "operator_review")
+            self.assertFalse(result["unifi_pending_write"])
+            self.assertEqual(path.read_bytes(), original)
+            migration["target"] = "c" * 64
+            path.write_text(json.dumps(migration))
+            archive = create_snapshot(config, data, root / "backup")
+            with self.assertRaisesRegex(ValueError, "different gateway"):
+                restore_test(archive, root / "scratch")
+
     def test_restore_validates_internal_dns_ownership(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

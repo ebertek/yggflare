@@ -223,17 +223,24 @@ def check_unifi_restore(data):
     """Validate restored journal structure without contacting a live target."""
     from traefik_inventory import read
     from unifi_apply import DIGEST, load_ledger, retirement_state
+    from unifi_hybrid_status import MIGRATION_ENABLE_STATE, migration_enablement
 
     path = data / "unifi-ownership.json"
     retirement = data / "unifi-retirement.json"
+    migration_path = data / MIGRATION_ENABLE_STATE
+    migration = migration_enablement(migration_path)
+    if migration == "unavailable":
+        raise ValueError("Restored UniFi migration journal is invalid")
     if not path.exists():
-        if retirement.exists():
-            raise ValueError("Restored retirement state has no ownership journal")
+        if retirement.exists() or migration != "not_started":
+            raise ValueError("Restored UniFi state has no ownership journal")
         return {"unifi_ownership_present": False}
     document = read(path)
     target = document.get("target")
     if not isinstance(target, str) or not DIGEST.fullmatch(target):
         raise ValueError("Restored UniFi ownership target is invalid")
+    if migration != "not_started" and read(migration_path).get("target") != target:
+        raise ValueError("Restored UniFi migration journal targets a different gateway")
     try:
         ledger = load_ledger(path, target)
         observations = retirement_state(retirement, target)
@@ -245,5 +252,6 @@ def check_unifi_restore(data):
         "unifi_ownership_present": True,
         "unifi_owned_count": len(ledger["owned"]),
         "unifi_pending_write": ledger["pending"] is not None,
+        "unifi_migration_enablement": migration,
         "unifi_retirement_observations": len(observations),
     }
