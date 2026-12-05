@@ -23,7 +23,10 @@ STATUSES = (
     "ambiguous_reverse",
     "additional_address_or_alias",
     "configured_lan_boundary",
+    "declaration_duplicate_name",
     "declaration_excluded",
+    "declaration_invalid_address",
+    "declaration_shared_address",
     "forward_review",
     "forwarding_or_wildcard_conflict",
     "local_conflict",
@@ -36,15 +39,22 @@ STATUSES = (
     "proposed_create",
     "proxied_or_unknown",
     "reverse_review",
+    "source_address_mismatch",
     "source_missing",
     "unresolved_reverse",
     "unsupported_name",
     "unknown",
 )
 SATISFIED = {"matched", "owned_matching_policy", "already_resolves"}
+EXCLUDED = {
+    "declaration_duplicate_name",
+    "declaration_excluded",
+    "declaration_invalid_address",
+    "declaration_shared_address",
+}
 
 
-def project(comparison, targets, ledger, report):
+def project(comparison, targets, ledger, report, exclusions=None):
     """Explain exclusions from the exact automatic planner, not a second plan."""
     scoped = {row["hostname"]: row for row in report.get("rows", [])}
     proposed = {(op["domain"], op["ipv4Address"]) for op in report["operations"]}
@@ -54,13 +64,15 @@ def project(comparison, targets, ledger, report):
     }
     names = {name for name, _ in owned}
     addresses = {address for _, address in owned}
-    rows = {}
+    rows = dict(exclusions or {})
     seen = set()
+    seen_names = set()
     for row in comparison["rows"]:
         pair = (row["hostname"], row["address"])
         seen.add(pair)
+        seen_names.add(pair[0])
         if pair not in targets:
-            status = "declaration_excluded"
+            status = rows.get(pair, "declaration_excluded")
         elif pair in owned:
             status = (
                 "owned_matching_policy"
@@ -75,7 +87,9 @@ def project(comparison, targets, ledger, report):
             status = scoped.get(pair[0], {}).get("status", "unknown")
         rows[pair] = status if status in STATUSES else "unknown"
     for pair in targets - seen:
-        rows[pair] = "source_missing"
+        rows[pair] = (
+            "source_address_mismatch" if pair[0] in seen_names else "source_missing"
+        )
     return rows
 
 
@@ -155,7 +169,7 @@ def saved(data, now=None):
         ):
             return {}
         if (row.get("unfulfilled_since") is not None) != (
-            row["status"] not in SATISFIED and row["status"] != "declaration_excluded"
+            row["status"] not in SATISFIED | EXCLUDED
         ):
             return {}
     return document
@@ -186,7 +200,7 @@ def observe(data, target, statuses, *, now=None, interval=60):
         transitions = old.get("transitions", [])
         if not same:
             transitions = transitions + [{"at": now, "status": status}]
-        unfulfilled = status not in SATISFIED and status != "declaration_excluded"
+        unfulfilled = status not in SATISFIED | EXCLUDED
         rows.append(
             {
                 "hostname": name,
