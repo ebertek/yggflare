@@ -4,13 +4,15 @@ This evidence never authorizes a write. Only fixed aggregate values leave
 the private state directory through metrics.
 """
 
-import math
 import time
 from collections import Counter
 
 from traefik_inventory import read, write
+from unifi_api import hostname, row_id
+from unifi_dns import ipv4
 
 FILE = "unifi-create-observations.json"
+LIFECYCLE_FILE = "unifi-create-lifecycle.json"
 MAX_ROWS = 4000
 MAX_TRANSITIONS = 8
 STATUSES = (
@@ -91,7 +93,7 @@ def saved(data, now=None):
         or len(rows) > MAX_ROWS
         or not valid_time(observed, now)
         or type(gap) is not int
-        or not 90 <= gap <= 7260
+        or not 120 <= gap <= 7260
         or type(document.get("complete")) is not bool
         or not isinstance(document.get("target"), str)
     ):
@@ -103,10 +105,10 @@ def saved(data, now=None):
         name, address = row.get("hostname"), row.get("address")
         if (
             not isinstance(name, str)
-            or not 0 < len(name) <= 253
+            or hostname(name) != name
             or (
                 address is not None
-                and (not isinstance(address, str) or len(address) > 15)
+                and (not isinstance(address, str) or ipv4(address) is None)
             )
             or (name, address) in seen
             or row.get("status") not in STATUSES
@@ -216,3 +218,59 @@ def aggregate(data, now=None):
         timestamps = [row[key] for row in rows if row.get(key) is not None]
         result[key] = min(timestamps) if timestamps else None
     return result
+
+EVENTS = ("acknowledged_at", "verified_at", "notice_accepted_at", "notice_unconfirmed_at")
+
+
+def lifecycle(data, now=None):
+    """Read bounded private per-policy timestamps; legacy entries stay unknown."""
+    now = time.time() if now is None else now
+    document = read(data / LIFECYCLE_FILE)
+    items = document.get("policies")
+    if not isinstance(items, dict) or len(items) > MAX_ROWS:
+        return {}
+    for identifier, item in items.items():
+        if (
+            row_id(identifier) != identifier
+            or not isinstance(item, dict)
+            or set(item) - {"hostname", "address", *EVENTS}
+            or not isinstance(item.get("hostname"), str)
+            or hostname(item["hostname"]) != item["hostname"]
+            or ipv4(item.get("address")) is None
+            or any(
+                not valid_time(item[event], now)
+                for event in EVENTS
+                if event in item
+            )
+        ):
+            return {}
+    return items
+
+
+def record_event(data, entry, event, *, now=None):
+    """Record an observed durable milestone; never infer one from a later event."""
+    if event not in EVENTS:
+        raise ValueError("Unknown create lifecycle event")
+    now = time.time() if now is None else now
+    identifier = entry["policy_id"]
+    if row_id(identifier) != identifier:
+        raise ValueError("Invalid lifecycle policy ID")
+    operation = entry["operation"]
+    items = lifecycle(data, now)
+    identity = {
+        "hostname": operation["domain"],
+        "address": operation["ipv4Address"],
+    }
+    item = items.get(identifier, identity)
+    if any(item.get(key) != value for key, value in identity.items()):
+        item = identity
+    items[identifier] = {**item, event: item.get(event, now)}
+    if len(items) > MAX_ROWS:
+        oldest = sorted(
+            items, key=lambda key: max(items[key].get(event, 0) for event in EVENTS)
+        )
+        for key in oldest[: len(items) - MAX_ROWS]:
+            del items[key]
+    write(
+        data / LIFECYCLE_FILE, {"version": 1, "policies": items}, durable=True
+    )
