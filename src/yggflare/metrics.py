@@ -8,6 +8,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+from backup_offsite import saved as saved_offsite_backup
 from evidence_summary import (
     cloudflare_snapshot_status,
     monitor_port_summary,
@@ -791,6 +792,40 @@ def render(config, data, now=None):
                     state == enablement,
                 )
             )
+    offsite = saved_offsite_backup(now)
+    if offsite["configured"]:
+        attempt = offsite["attempt"]
+        verified = offsite["verified"]
+        values.extend(
+            (
+                (
+                    "yggflare_backup_offsite_configured",
+                    "Optional host off-site backup evidence directory is present",
+                    True,
+                ),
+                (
+                    "yggflare_backup_offsite_last_attempt_success",
+                    "Latest valid host off-site backup attempt completed successfully",
+                    attempt["status"] == "succeeded" if attempt else None,
+                ),
+                (
+                    "yggflare_backup_offsite_last_verified_timestamp_seconds",
+                    "Most recent successful independent host off-site archive restoration",
+                    verified["finished_at"] if verified else None,
+                ),
+                (
+                    "yggflare_backup_offsite_recovery_point_timestamp_seconds",
+                    "Archive creation timestamp for the independently restored recovery point",
+                    verified["archive_at"] if verified else None,
+                ),
+                (
+                    "yggflare_backup_offsite_fresh",
+                    "Independently restored off-site recovery point is fresh",
+                    offsite["fresh"],
+                ),
+            )
+        )
+
     from service_retirement_view import saved as saved_retirement
 
     retirement = saved_retirement(Path(data), now=now)

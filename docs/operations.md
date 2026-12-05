@@ -145,6 +145,15 @@ For off-host acceptance:
   These record checks for the retrieved copy, not the original archive.
 - Record the result privately and securely remove the temporary copy.
 
+A host-managed encrypted backup can publish sanitized attempt and restore
+records through the optional read-only `/offsite-backup-status` mount. Use
+`backup status`, Operations → Backup evidence, or the MCP backup status
+tool to read the same records. The `yggflare_backup_offsite_*` gauges expose
+attempt success and verified recovery-point freshness. A failed later attempt
+preserves the prior successful restore evidence. Missing or invalid records
+omit the corresponding gauges, and a recovery point older than 36 hours is
+marked stale.
+
 A matching digest and isolated restore establish recoverability of that copy,
 not full application recovery, retention policy or future backup availability.
 Do not start a restored writer against production as part of this test.

@@ -14,6 +14,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Literal, NotRequired, Required, TypedDict
 
+from backup_offsite import saved as saved_offsite_backup
 from evidence_summary import (
     cloudflare_snapshot_status,
     monitor_port_summary,
@@ -2079,6 +2080,7 @@ class InventoryTools:
         checks = backup_checks(
             Path("/data"), Path("/backup") / latest["name"] if latest else None
         )
+        offsite = saved_offsite_backup()
         return {
             **project(artifacts, ("available", "archive_count")),
             "latest": artifacts.get("latest"),
@@ -2089,7 +2091,8 @@ class InventoryTools:
             "restore_verified": checks.get("restore", {}).get("succeeded"),
             "integrity_checked_at": checks.get("integrity", {}).get("checked_at"),
             "restore_checked_at": checks.get("restore", {}).get("checked_at"),
-            "off_host_copy_verified": None,
+            "off_host_copy_verified": True if offsite["fresh"] else None,
+            "off_site": offsite,
         }
 
     def get_notification_status(self) -> dict[str, Any]:
