@@ -17,6 +17,7 @@ import metrics
 import web
 from integration_inventory import refresh, saved, scheduled
 from mcp_server import InventoryTools, QueryError, enabled_tools
+from unifi_create_status import observe
 from unifi_hybrid_status import (
     HYBRID_SUMMARY,
     MIGRATION_ENABLE_STATE,
@@ -368,6 +369,15 @@ class UniFiInventoryTests(unittest.TestCase):
                     },
                 }
             )
+        )
+        with patch.dict(os.environ, ENV):
+            unavailable = metrics.render(self.root, self.root).decode()
+        self.assertIn("yggflare_unifi_create_observation_fresh 0", unavailable)
+        self.assertNotIn("yggflare_unifi_create_proposed_create_count", unavailable)
+        observe(
+            self.root,
+            "fixture-target",
+            {("candidate.example.invalid", "192.168.12.20"): "proposed_create"},
         )
         with patch.dict(os.environ, ENV):
             scrape = metrics.render(self.root, self.root).decode()
