@@ -247,7 +247,7 @@ class LegacyUniFiTests(unittest.TestCase):
                 },
             ),
             patch.object(writer.time, "time", return_value=now),
-            patch.object(writer, "load_live", side_effect=lambda: self.live),
+            patch.object(writer, "load_live", side_effect=lambda **_: self.live),
             patch.object(writer, "all_rows", side_effect=lambda *args: self.policies),
             patch.object(writer, "discord_notice", return_value=True) as notice,
         ):
