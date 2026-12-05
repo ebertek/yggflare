@@ -107,8 +107,14 @@ def saved(data, now=None):
     seen = set()
     for row in rows:
         if not isinstance(row, dict) or set(row) != {
-            "hostname", "address", "status", "first_seen", "status_since",
-            "eligible_since", "unfulfilled_since", "transitions",
+            "hostname",
+            "address",
+            "status",
+            "first_seen",
+            "status_since",
+            "eligible_since",
+            "unfulfilled_since",
+            "transitions",
         }:
             return {}
         name, address = row.get("hostname"), row.get("address")
@@ -339,6 +345,7 @@ def record_event(data, entry, event, *, now=None):
             del items[key]
     write(data / LIFECYCLE_FILE, {"version": 1, "policies": items}, durable=True)
 
+
 def scheduler_settings():
     """Only configured scheduler intent, not evidence that the worker is alive."""
     enabled = getenv("YGGFLARE_UNIFI_AUTO_APPLY", "false")
@@ -358,11 +365,13 @@ def private_report(data, selected=""):
     document = saved(data)
     summary = aggregate(data)
     rows = [
-        row for row in document.get("rows", [])
+        row
+        for row in document.get("rows", [])
         if not selected or row["hostname"] == selected
     ]
     events = [
-        item for item in lifecycle(data).values()
+        item
+        for item in lifecycle(data).values()
         if not selected or item["hostname"] == selected
     ]
     return {
@@ -371,7 +380,5 @@ def private_report(data, selected=""):
         "sampled_at": document.get("sampled_at"),
         "reason": document.get("reason"),
         "rows": rows,
-        "lifecycle": sorted(
-            events, key=lambda row: (row["hostname"], row["address"])
-        ),
+        "lifecycle": sorted(events, key=lambda row: (row["hostname"], row["address"])),
     }
