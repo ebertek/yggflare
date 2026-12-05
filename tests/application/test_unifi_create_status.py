@@ -114,9 +114,9 @@ class CreateStatusTests(unittest.TestCase):
 
     def test_lifecycle_does_not_backdate_unknown_acknowledgement(self):
         entry = {"operation": OPERATION, "policy_id": str(UUID(int=2))}
-        status.record_event(self.data, entry, "verified_at", now=1000)
-        status.record_event(self.data, entry, "notice_accepted_at", now=1010)
-        status.record_event(self.data, entry, "notice_accepted_at", now=1020)
+        status.record_event(self.data, entry, "verified_at", target=TARGET, now=1000)
+        status.record_event(self.data, entry, "notice_accepted_at", target=TARGET, now=1010)
+        status.record_event(self.data, entry, "notice_accepted_at", target=TARGET, now=1020)
         item = status.lifecycle(self.data, now=1020)[entry["policy_id"]]
         self.assertNotIn("acknowledged_at", item)
         self.assertEqual(item["verified_at"], 1000)
@@ -125,11 +125,18 @@ class CreateStatusTests(unittest.TestCase):
             result = status.private_report(self.data, NAME)
         self.assertEqual(result["lifecycle"], [item])
         self.assertNotIn(entry["policy_id"], json.dumps(result))
+        self.assertEqual(status.lifecycle(self.data, now=1020, target="b" * 64), {})
 
     def test_corrupt_observations_do_not_emit_empty_success(self):
         status.observe(self.data, TARGET, {PAIR: "proposed_create"}, now=1000)
         path = self.data / status.FILE
         value = json.loads(path.read_text())
+        for broken in ({"reason": []}, {"complete": False}):
+            path.write_text(json.dumps({**value, **broken}))
+            self.assertEqual(
+                status.aggregate(self.data, now=1000),
+                {"available": False, "fresh": False},
+            )
         value["rows"][0]["eligible_since"] = "invalid"
         path.write_text(json.dumps(value))
         self.assertEqual(
