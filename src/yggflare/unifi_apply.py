@@ -11,7 +11,7 @@ import signal
 import sys
 import time
 from collections import Counter
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -567,7 +567,16 @@ def automatic_targets(zone):
         ) from None
 
 
-def run(data, selected="", approval="", *, automatic=False):
+@dataclass
+class ApplyProgress:
+    """Fixed diagnostic stage; never store remote or private evidence."""
+
+    stage: str = "configuration"
+
+
+def run(data, selected="", approval="", *, automatic=False, progress=None):
+    if progress is None:
+        progress = ApplyProgress()
     if automatic:
         if getenv("YGGFLARE_UNIFI_AUTO_APPLY") != "true":
             raise ApplyError("Scheduled UniFi creates are disabled")
@@ -576,14 +585,17 @@ def run(data, selected="", approval="", *, automatic=False):
             "Apply requires one exact hostname and a SHA-256 preview fingerprint"
         )
 
+    progress.stage = "writer lock"
     with (data / "unifi-apply.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        progress.stage = "live evidence read"
         try:
             live = load_live()
         except Exception:
             if automatic:
                 (data / "unifi-retirement.json").unlink(missing_ok=True)
             raise
+        progress.stage = "ownership journal read"
         ledger_path = data / "unifi-ownership.json"
         ledger = load_ledger(ledger_path, live.target)
         pending = ledger["pending"]
@@ -593,6 +605,7 @@ def run(data, selected="", approval="", *, automatic=False):
             and (pending["operation"]["domain"] != selected or "repair" in pending)
         ):
             raise ApplyError("Another pending operation blocks manual create")
+        progress.stage = "notification recovery"
         deliver_notice(ledger_path, ledger)
         if pending is not None:
             action = pending.get("repair", {}).get("action")
@@ -601,10 +614,13 @@ def run(data, selected="", approval="", *, automatic=False):
                 if action == RETIRE_ACTION
                 else ("repair" if action else "create")
             )
+            progress.stage = "pending verification"
             confirm_pending(ledger_path, ledger, live)
+            progress.stage = "notification"
             deliver_notice(ledger_path, ledger)
             return f"Recovered and verified the pending UniFi {kind}"
         if automatic:
+            progress.stage = "retirement review or operation"
             if retirement_enabled():
                 try:
                     retired = retire_one(data, ledger_path, ledger, live)
@@ -615,6 +631,7 @@ def run(data, selected="", approval="", *, automatic=False):
                     return retired
             else:
                 (data / "unifi-retirement.json").unlink(missing_ok=True)
+        progress.stage = "eligibility validation"
         owned = {entry["operation"]["domain"] for entry in ledger["owned"]}
         owned_ips = {entry["operation"]["ipv4Address"] for entry in ledger["owned"]}
         if automatic:
@@ -653,6 +670,7 @@ def run(data, selected="", approval="", *, automatic=False):
             raise ApplyError(
                 "UniFi creates require the existing read-only Compose secret mount"
             )
+        progress.stage = "fresh evidence revalidation"
         refreshed = load_live()
         if refreshed.inputs != live.inputs:
             raise ApplyError(
@@ -673,19 +691,24 @@ def run(data, selected="", approval="", *, automatic=False):
             raise ApplyError("DNS declaration changed immediately before create")
         live = refreshed
         # Journal before issuing a single POST. No retry after a lost acknowledgement.
+        progress.stage = "create intent persistence"
         ledger["pending"] = {
             "operation": operation,
             "policy_id": None,
             "manual": not automatic,
         }
         write(ledger_path, ledger, durable=True)
+        progress.stage = "create acknowledgement"
         identifier = create_policy(live, live.key, operation)
         check_new_policy_id(identifier, ledger, policies)
+        progress.stage = "acknowledgement persistence"
         ledger["pending"].update(
             policy_id=identifier, verification_deadline=verification_deadline()
         )
         write(ledger_path, ledger, durable=True)
+        progress.stage = "post-create verification"
         confirm_pending(ledger_path, ledger, live)
+        progress.stage = "notification"
         deliver_notice(ledger_path, ledger)
         return "Created and verified one UniFi DNS policy"
 
@@ -1343,6 +1366,7 @@ def main():
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     signal.alarm(180)
+    progress = ApplyProgress()
     try:
         if args.retirement_plan:
             if args.automatic or args.repair or args.hostname or args.fingerprint:
@@ -1364,7 +1388,11 @@ def main():
             raise ApplyError("Invalid create invocation")
         print(
             run(
-                Path("/data"), args.hostname, args.fingerprint, automatic=args.automatic
+                Path("/data"),
+                args.hostname,
+                args.fingerprint,
+                automatic=args.automatic,
+                progress=progress,
             )
         )
         return 0
@@ -1372,6 +1400,8 @@ def main():
         print(str(error))
         return DNS_VERIFICATION_PENDING_EXIT
     except ApplyError as error:
+        if args.automatic:
+            print(f"UniFi apply blocked during {progress.stage}", file=sys.stderr)
         print(str(error), file=sys.stderr)
         return 2
     except (
@@ -1384,7 +1414,8 @@ def main():
         CloudflareError,
     ):
         print(
-            "UniFi apply stopped; inspect the private ownership journal before retrying.",
+            f"UniFi apply stopped during {progress.stage}; "
+            "inspect the private ownership journal before retrying.",
             file=sys.stderr,
         )
         return 2
