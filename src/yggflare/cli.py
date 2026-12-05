@@ -44,6 +44,7 @@ def main(argv=None):
         choices=(
             "plan",
             "reconcile-plan",
+            "create-status",
             "canonical-review",
             "alias-companion-review",
             "cloudflare-cutover-review",
@@ -229,6 +230,17 @@ def main(argv=None):
         if applying:
             command.extend(["--approval", args.approval])
         return subprocess.run(command, check=False).returncode
+    if args.component == "unifi" and args.operation == "create-status":
+        if args.approval is not None or args.max_operations or args.details:
+            parser.error("unifi create-status accepts an optional hostname and --json")
+        from unifi_create_status import private_report
+
+        try:
+            result = private_report(Path("/data"), args.argument or "")
+        except ValueError:
+            parser.error("Invalid create-status selection")
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
     if args.component == "unifi" and args.operation == "retirement-plan":
         if args.argument or args.approval or args.max_operations or args.details:
             parser.error("unifi retirement-plan accepts only --json")

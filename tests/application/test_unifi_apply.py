@@ -6,7 +6,7 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -433,6 +433,171 @@ class UniFiApplyTests(unittest.TestCase):
         ledger = apply.load_ledger(self.path, live.target)
         self.assertEqual([entry["manual"] for entry in ledger["owned"]], [True, False])
 
+    def test_batch_size_and_manual_default(self):
+        for raw, expected in (("", 1), ("1", 1), ("5", 5)):
+            with patch.dict(os.environ, {"YGGFLARE_UNIFI_CREATE_BATCH_SIZE": raw}):
+                self.assertEqual(apply.create_batch_size(), expected)
+        for raw in ("0", "6", "01", "true", "-1"):
+            with (
+                patch.dict(os.environ, {"YGGFLARE_UNIFI_CREATE_BATCH_SIZE": raw}),
+                self.assertRaises(apply.ApplyError),
+            ):
+                apply.create_batch_size()
+        with patch.dict(os.environ, {"YGGFLARE_UNIFI_CREATE_BATCH_SIZE": "5"}):
+            self.assertEqual(
+                apply.run(self.data, NAME, FINGERPRINT), apply.CREATE_SUCCESS
+            )
+        self.post.assert_called_once()
+
+    def test_batch_revalidates_each_individual_create_under_the_lock(self):
+        other = {
+            **OPERATION,
+            "domain": "other.example.invalid",
+            "ipv4Address": "192.168.10.21",
+        }
+        other_id = str(UUID(int=4))
+        other_response = {
+            "id": other_id,
+            **{key: value for key, value in other.items() if key != "operation"},
+        }
+        live = replace(
+            LIVE,
+            comparison={
+                **LIVE.comparison,
+                "rows": [
+                    {"hostname": NAME, "address": ADDRESS, "status": "candidate"},
+                    {
+                        "hostname": other["domain"],
+                        "address": other["ipv4Address"],
+                        "status": "candidate",
+                    },
+                ],
+            },
+        )
+        second = replace(
+            live,
+            policies_id=apply.policy_fingerprint([RESPONSE]),
+            inputs="second-fixture-state",
+        )
+        ledger = apply.load_ledger(self.path, live.target)
+        ledger["owned"].append(
+            {
+                "operation": {
+                    **OPERATION,
+                    "domain": "previous.example.invalid",
+                    "ipv4Address": "192.168.10.19",
+                },
+                "policy_id": str(UUID(int=3)),
+                "manual": True,
+            }
+        )
+        ledger["pilot_verified"] = True
+        apply.write(self.path, ledger)
+        self.load.side_effect = [live, live, second, second]
+        self.review.side_effect = [
+            {"operations": [OPERATION, other], "rows": []},
+            {"operations": [OPERATION]},
+            {"operations": [other], "rows": []},
+            {"operations": [other]},
+        ]
+        self.post.side_effect = [POLICY, other_id]
+        self.policies.side_effect = [
+            [],
+            [RESPONSE],
+            [RESPONSE],
+            [RESPONSE, other_response],
+        ]
+        self.query.side_effect = [
+            ("answered", [ADDRESS]),
+            ("answered", [NAME + "."]),
+            ("answered", [other["ipv4Address"]]),
+            ("answered", [other["domain"] + "."]),
+        ]
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "YGGFLARE_UNIFI_AUTO_APPLY": "true",
+                    "YGGFLARE_UNIFI_CREATE_BATCH_SIZE": "2",
+                },
+            ),
+            patch.object(apply, "retirement_enabled", return_value=False),
+            patch.object(
+                apply,
+                "automatic_targets",
+                return_value={(NAME, ADDRESS), (other["domain"], other["ipv4Address"])},
+            ),
+        ):
+            self.assertEqual(
+                apply.run(self.data, automatic=True),
+                "Created and verified 2 UniFi DNS policies",
+            )
+        self.assertEqual(self.load.call_count, 4)
+        self.assertEqual(self.post.call_count, 2)
+        self.assertEqual(self.post.call_args_list[1].args[2], other)
+        saved = apply.load_ledger(self.path, live.target)
+        self.assertIsNone(saved["pending"])
+        self.assertEqual(len(saved["owned"]), 3)
+
+    def test_batch_stops_on_recovery_or_pending_without_more_writes(self):
+        with patch.dict(
+            os.environ,
+            {
+                "YGGFLARE_UNIFI_AUTO_APPLY": "true",
+                "YGGFLARE_UNIFI_CREATE_BATCH_SIZE": "5",
+            },
+        ):
+            with patch.object(
+                apply, "run_locked", return_value="Recovered and verified"
+            ) as operation:
+                self.assertEqual(
+                    apply.run(self.data, automatic=True), "Recovered and verified"
+                )
+                operation.assert_called_once()
+            with patch.object(
+                apply,
+                "run_locked",
+                side_effect=[
+                    apply.CREATE_SUCCESS,
+                    apply.DNSVerificationPending("pending"),
+                ],
+            ) as operation:
+                with self.assertRaises(apply.DNSVerificationPending):
+                    apply.run(self.data, automatic=True)
+                self.assertEqual(operation.call_count, 2)
+                self.assertTrue(operation.call_args_list[0].kwargs["first"])
+                self.assertFalse(operation.call_args_list[1].kwargs["first"])
+
+    def test_apply_failure_stage_is_fixed_and_not_raw_exception(self):
+        progress = apply.ApplyProgress()
+        self.load.side_effect = OSError("private remote details")
+        with self.assertRaises(OSError):
+            apply.run(self.data, NAME, FINGERPRINT, progress=progress)
+        self.assertEqual(progress.stage, "live evidence read")
+
+        def read_failure(*, stage):
+            stage("UniFi site and policy read")
+            raise OSError("private remote details")
+
+        self.load.side_effect = read_failure
+        with self.assertRaises(OSError):
+            apply.run(self.data, NAME, FINGERPRINT, progress=progress)
+        self.assertEqual(progress.stage, "UniFi site and policy read")
+
+        def fail(*_args, **kwargs):
+            kwargs["progress"].stage = "live evidence read"
+            raise OSError("private remote details")
+
+        with (
+            patch.object(apply, "run", side_effect=fail),
+            patch.object(apply.signal, "alarm"),
+            patch.object(apply.sys, "argv", ["unifi_apply.py", "--automatic"]),
+            redirect_stderr(io.StringIO()) as output,
+        ):
+            self.assertEqual(apply.main(), 2)
+        self.assertIn("stopped during live evidence read", output.getvalue())
+        self.assertNotIn("private remote details", output.getvalue())
+
     def test_concurrent_policy_conflict_blocks_ownership(self):
         conflict = {
             **RESPONSE,
@@ -478,6 +643,46 @@ class UniFiApplyTests(unittest.TestCase):
                 ("configured.example.invalid", ADDRESS),
                 ("printer.example.invalid", "192.168.11.10"),
             },
+        )
+
+    def test_declaration_diagnostics_do_not_widen_scope(self):
+        services = [
+            {"Name": "a/first", "Hostname": "first", "IPv4Addresses": [ADDRESS]},
+            {"Name": "b/first", "Hostname": "first", "IPv4Addresses": [ADDRESS]},
+            {
+                "Name": "a/shared",
+                "Hostname": "shared",
+                "IPv4Addresses": ["192.168.10.21"],
+            },
+            {
+                "Name": "a/other",
+                "Hostname": "other",
+                "IPv4Addresses": ["192.168.10.21"],
+            },
+            {
+                "Name": "a/invalid",
+                "Hostname": "invalid.example.invalid",
+                "IPv4Addresses": [],
+            },
+        ]
+        exclusions = {}
+        targets = apply.declared_targets(
+            services,
+            {},
+            "example.invalid",
+            ipaddress.IPv4Network("192.168.10.0/24"),
+            exclusions=exclusions,
+        )
+        self.assertEqual(targets, set())
+        self.assertEqual(
+            exclusions[("first.example.invalid", ADDRESS)], "declaration_duplicate_name"
+        )
+        self.assertEqual(
+            exclusions[("shared.example.invalid", "192.168.10.21")],
+            "declaration_shared_address",
+        )
+        self.assertEqual(
+            exclusions[("invalid.example.invalid", None)], "declaration_invalid_address"
         )
 
     def test_addressless_short_name_does_not_block_unique_lan_declaration(self):

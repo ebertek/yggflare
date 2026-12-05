@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -33,6 +34,7 @@ DNS_VERIFICATION_PENDING = "pending_dns_verification"
 UNIFI_NO_ELIGIBLE_CREATES = "No eligible declared UniFi creates"
 MAX_HISTORY = 20
 MAX_BYTES = 128 * 1024
+JOB_STATUS_LOCK = threading.Lock()
 
 
 class JobPending(Exception):
@@ -103,7 +105,12 @@ def track(data, job, warn):
 
     def persist():
         try:
-            write_jobs(data, document)
+            # Merge only this job into the newest document. A separate UniFi
+            # worker may have finished while another collector was running.
+            with JOB_STATUS_LOCK:
+                latest = read_jobs(data) or {"version": 1, "jobs": {}}
+                latest["jobs"][job] = row
+                write_jobs(data, latest)
         except (OSError, ValueError, TypeError):
             warn("Could not persist scheduled job evidence")
 

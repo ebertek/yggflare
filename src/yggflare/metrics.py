@@ -20,6 +20,9 @@ from integration_inventory import saved as saved_integration
 from job_status import DNS_VERIFICATION_PENDING, JOBS, read_jobs
 from probe_inventory import saved as saved_probes
 from traefik_inventory import saved as saved_traefik
+from unifi_create_status import STATUSES as CREATE_STATUSES
+from unifi_create_status import aggregate as create_aggregate
+from unifi_create_status import scheduler_settings
 from unifi_hybrid_status import BACKENDS, CAPACITY, CLIENT_COUNTS
 from unifi_hybrid_status import saved as saved_unifi_hybrid
 from unifi_inventory import uplink_counts
@@ -431,6 +434,56 @@ def render(config, data, now=None):
                         status == DNS_VERIFICATION_PENDING,
                     )
                 )
+    creates = create_aggregate(Path(data), now=now)
+    create_enabled, create_delay = scheduler_settings()
+    values.extend(
+        [
+            (
+                "yggflare_unifi_create_observation_available",
+                "Saved automatic create observation is available",
+                creates["available"],
+            ),
+            (
+                "yggflare_unifi_create_scheduler_enabled",
+                "Automatic UniFi create scheduling configured",
+                create_enabled,
+            ),
+            (
+                "yggflare_unifi_create_scheduler_delay_threshold_seconds",
+                "Configured scheduler age warning threshold",
+                create_delay,
+            ),
+            (
+                "yggflare_unifi_create_observation_fresh",
+                "Automatic create observation is complete and fresh",
+                creates["fresh"],
+            ),
+        ]
+    )
+    if creates["fresh"]:
+        values.append(
+            (
+                "yggflare_unifi_create_observation_timestamp_seconds",
+                "Full automatic planner observation time",
+                creates["sampled_at"],
+            )
+        )
+        for status in CREATE_STATUSES:
+            values.append(
+                (
+                    f"yggflare_unifi_create_{status}_count",
+                    "Observed automatic create planner outcome count",
+                    creates["counts"][status],
+                )
+            )
+        for field in ("eligible_since", "unfulfilled_since"):
+            values.append(
+                (
+                    f"yggflare_unifi_create_oldest_{field}_timestamp_seconds",
+                    "Oldest continuously observed automatic create candidate",
+                    creates[field],
+                )
+            )
     delivery = as_object(scan.get("notification_status"))
     values.append(
         (

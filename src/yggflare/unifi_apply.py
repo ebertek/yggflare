@@ -11,7 +11,7 @@ import signal
 import sys
 import time
 from collections import Counter
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -30,6 +30,13 @@ from unifi_api import (
     hostname,
     response_json,
     row_id,
+)
+from unifi_create_status import (
+    invalidate,
+    mark_verified,
+    observe,
+    project,
+    record_event,
 )
 from unifi_dns import ipv4, is_rfc1918, plan
 from unifi_dns_verify import query
@@ -339,6 +346,14 @@ def discord_notice(operation, kind="create"):
         conn.close()
 
 
+def observe_safely(action, *args, **kwargs):
+    """Observation must never authorize, retry or prevent a guarded write."""
+    try:
+        action(*args, **kwargs)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        print("UniFi create observation unavailable", file=sys.stderr)
+
+
 def deliver_notice(path, ledger):
     if getenv("YGGFLARE_UNIFI_DISCORD_NOTIFY") != "true":
         return
@@ -360,6 +375,14 @@ def deliver_notice(path, ledger):
             accepted = False
         entry["notice"] = "accepted" if accepted else "unconfirmed"
         write(path, ledger, durable=True)
+        if not entry.get("notice_kind"):
+            observe_safely(
+                record_event,
+                path.parent,
+                entry,
+                f"notice_{entry['notice']}_at",
+                target=ledger["target"],
+            )
         if not accepted:
             print("UniFi DNS Discord notification was not confirmed.", file=sys.stderr)
         break
@@ -515,9 +538,13 @@ def confirm_pending(path, ledger, live):
     ledger["pilot_verified"] |= entry["manual"]
     ledger["pending"] = None
     write(path, ledger, durable=True)
+    if repair is None:
+        observe_safely(
+            record_event, path.parent, entry, "verified_at", target=ledger["target"]
+        )
 
 
-def declared_targets(services, static_hosts, zone, docker_network):
+def declared_targets(services, static_hosts, zone, docker_network, *, exclusions=None):
     """Return unambiguous exact hostname/address declarations."""
     declarations = [(name, {address}) for name, address in static_hosts.items()]
     for service in services:
@@ -537,7 +564,7 @@ def declared_targets(services, static_hosts, zone, docker_network):
     by_address = Counter(
         address for _, addresses in declarations for address in addresses
     )
-    return {
+    targets = {
         (name, address)
         for name, addresses in declarations
         for address in addresses
@@ -546,9 +573,22 @@ def declared_targets(services, static_hosts, zone, docker_network):
         and address is not None
         and by_address[address] == 1
     }
+    if exclusions is not None:
+        for name, addresses in declarations:
+            for address in addresses or {None}:
+                if (name, address) in targets:
+                    continue
+                if by_name[name] != 1:
+                    reason = "declaration_duplicate_name"
+                elif len(addresses) != 1 or address is None:
+                    reason = "declaration_invalid_address"
+                else:
+                    reason = "declaration_shared_address"
+                exclusions[name, address] = reason
+    return targets
 
 
-def automatic_targets(zone):
+def automatic_targets(zone, *, exclusions=None):
     try:
         from cloudflare_desired import compose_inventory
         from cloudflare_static_dns import load_inventory_details
@@ -558,7 +598,11 @@ def automatic_targets(zone):
             Path("/config/static-hosts.json"), required=True
         )
         return declared_targets(
-            services, static_hosts, zone, network("YGGFLARE_DOCKER_CIDR")
+            services,
+            static_hosts,
+            zone,
+            network("YGGFLARE_DOCKER_CIDR"),
+            exclusions=exclusions,
         )
     except Exception:
         # YAML parser diagnostics may include source lines from private Compose.
@@ -567,7 +611,41 @@ def automatic_targets(zone):
         ) from None
 
 
-def run(data, selected="", approval="", *, automatic=False):
+def save_create_observation(data, live, targets, ledger, report, exclusions):
+    statuses = project(live.comparison, targets, ledger, report, exclusions)
+    encoded = json.dumps(list(statuses.items()))
+    if any(secret in encoded for secret in (live.key, live.token) if len(secret) >= 8):
+        raise ValueError("Create observation contains a credential echo")
+    interval = int(getenv("YGGFLARE_UNIFI_APPLY_INTERVAL_SECONDS", "60"))
+    observe(data, live.target, statuses, interval=interval)
+
+
+@dataclass
+class ApplyProgress:
+    """Fixed diagnostic stage; never store remote or private evidence."""
+
+    stage: str = "configuration"
+
+    def mark(self, stage):
+        self.stage = stage
+
+    def revalidation(self, stage):
+        self.stage = f"revalidation: {stage}"
+
+
+CREATE_SUCCESS = "Created and verified one UniFi DNS policy"
+
+
+def create_batch_size():
+    raw = getenv("YGGFLARE_UNIFI_CREATE_BATCH_SIZE", "1")
+    if not re.fullmatch(r"[1-5]", raw):
+        raise ApplyError("YGGFLARE_UNIFI_CREATE_BATCH_SIZE must be 1–5")
+    return int(raw)
+
+
+def run(data, selected="", approval="", *, automatic=False, progress=None):
+    if progress is None:
+        progress = ApplyProgress()
     if automatic:
         if getenv("YGGFLARE_UNIFI_AUTO_APPLY") != "true":
             raise ApplyError("Scheduled UniFi creates are disabled")
@@ -576,118 +654,179 @@ def run(data, selected="", approval="", *, automatic=False):
             "Apply requires one exact hostname and a SHA-256 preview fingerprint"
         )
 
+    budget = create_batch_size() if automatic else 1
+    progress.stage = "writer lock"
     with (data / "unifi-apply.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        completed = 0
         try:
-            live = load_live()
+            for index in range(budget):
+                result = run_locked(
+                    data, selected, approval, automatic, progress, first=index == 0
+                )
+                if result != CREATE_SUCCESS:
+                    if not completed:
+                        return result
+                    break
+                completed += 1
+        except DNSVerificationPending:
+            if automatic:
+                observe_safely(invalidate, data, "pending")
+            raise
         except Exception:
             if automatic:
-                (data / "unifi-retirement.json").unlink(missing_ok=True)
+                observe_safely(invalidate, data)
             raise
-        ledger_path = data / "unifi-ownership.json"
-        ledger = load_ledger(ledger_path, live.target)
-        pending = ledger["pending"]
-        if (
-            pending is not None
-            and not automatic
-            and (pending["operation"]["domain"] != selected or "repair" in pending)
-        ):
-            raise ApplyError("Another pending operation blocks manual create")
-        deliver_notice(ledger_path, ledger)
-        if pending is not None:
-            action = pending.get("repair", {}).get("action")
-            kind = (
-                "retirement"
-                if action == RETIRE_ACTION
-                else ("repair" if action else "create")
-            )
-            confirm_pending(ledger_path, ledger, live)
-            deliver_notice(ledger_path, ledger)
-            return f"Recovered and verified the pending UniFi {kind}"
-        if automatic:
-            if retirement_enabled():
-                try:
-                    retired = retire_one(data, ledger_path, ledger, live)
-                except Exception:
-                    (data / "unifi-retirement.json").unlink(missing_ok=True)
-                    raise
-                if retired:
-                    return retired
-            else:
-                (data / "unifi-retirement.json").unlink(missing_ok=True)
-        owned = {entry["operation"]["domain"] for entry in ledger["owned"]}
-        owned_ips = {entry["operation"]["ipv4Address"] for entry in ledger["owned"]}
-        if automatic:
-            if not ledger["pilot_verified"]:
-                raise ApplyError(
-                    "A verified manual pilot is required before automatic creates"
-                )
-            targets = automatic_targets(live.comparison["source_zone"])
-            eligible = [
-                row
-                for row in live.comparison["rows"]
-                if (row["hostname"], row["address"]) in targets
-                and row["hostname"] not in owned
-                and row["address"] not in owned_ips
-            ]
-            report = review(
-                replace(live, comparison={**live.comparison, "rows": eligible})
-            )
-            if not report["operations"]:
-                return UNIFI_NO_ELIGIBLE_CREATES
-        else:
-            report = review(live, selected)
-            if not hmac.compare_digest(report["fingerprint"], approval):
-                raise ApplyError(
-                    "Live preview changed; review a fresh hostname-specific fingerprint"
-                )
-            if len(report["operations"]) != 1:
-                raise ApplyError("Approved hostname has no eligible create operation")
+        if completed == 1:
+            return CREATE_SUCCESS
+        return f"Created and verified {completed} UniFi DNS policies"
 
-        operation = report["operations"][0]
-        if operation["domain"] in owned or operation["ipv4Address"] in owned_ips:
-            raise ApplyError("An owned hostname or address requires manual review")
-        if len(ledger["owned"]) >= MAX_ROWS:
-            raise ApplyError("Ownership ledger is at capacity")
-        if getenv("YGGFLARE_UNIFI_API_KEY_FILE") != UNIFI_KEY_FILE:
-            raise ApplyError(
-                "UniFi creates require the existing read-only Compose secret mount"
-            )
-        refreshed = load_live()
-        if refreshed.inputs != live.inputs:
-            raise ApplyError(
-                "Cloudflare or UniFi policy inputs changed; regenerate the preview"
-            )
-        checked = review(refreshed, operation["domain"])
-        if checked["operations"] != [operation] or (
-            not automatic and not hmac.compare_digest(checked["fingerprint"], approval)
-        ):
-            raise ApplyError("Fresh gateway replies changed the preview")
-        policies = all_rows(refreshed.config, refreshed.key, "dns", refreshed.site)
-        if policy_fingerprint(policies) != refreshed.policies_id:
-            raise ApplyError("UniFi policies changed immediately before create")
-        if automatic and (
-            operation["domain"],
-            operation["ipv4Address"],
-        ) not in automatic_targets(refreshed.comparison["source_zone"]):
-            raise ApplyError("DNS declaration changed immediately before create")
-        live = refreshed
-        # Journal before issuing a single POST. No retry after a lost acknowledgement.
-        ledger["pending"] = {
-            "operation": operation,
-            "policy_id": None,
-            "manual": not automatic,
-        }
-        write(ledger_path, ledger, durable=True)
-        identifier = create_policy(live, live.key, operation)
-        check_new_policy_id(identifier, ledger, policies)
-        ledger["pending"].update(
-            policy_id=identifier, verification_deadline=verification_deadline()
+
+def run_locked(data, selected, approval, automatic, progress, *, first):
+    """Complete one operation using newly collected evidence under the writer lock."""
+    progress.stage = "live evidence read"
+    try:
+        live = load_live(stage=progress.mark)
+    except Exception:
+        if automatic:
+            (data / "unifi-retirement.json").unlink(missing_ok=True)
+        raise
+    progress.stage = "ownership journal read"
+    ledger_path = data / "unifi-ownership.json"
+    ledger = load_ledger(ledger_path, live.target)
+    pending = ledger["pending"]
+    if (
+        pending is not None
+        and not automatic
+        and (pending["operation"]["domain"] != selected or "repair" in pending)
+    ):
+        raise ApplyError("Another pending operation blocks manual create")
+    progress.stage = "notification recovery"
+    deliver_notice(ledger_path, ledger)
+    if pending is not None:
+        if not first:
+            raise ApplyError("Pending operation blocks additional batch creates")
+        action = pending.get("repair", {}).get("action")
+        kind = (
+            "retirement"
+            if action == RETIRE_ACTION
+            else ("repair" if action else "create")
         )
-        write(ledger_path, ledger, durable=True)
+        if automatic:
+            observe_safely(invalidate, data, "pending")
+        progress.stage = "pending verification"
         confirm_pending(ledger_path, ledger, live)
+        progress.stage = "notification"
         deliver_notice(ledger_path, ledger)
-        return "Created and verified one UniFi DNS policy"
+        return f"Recovered and verified the pending UniFi {kind}"
+    if automatic and first:
+        progress.stage = "retirement review or operation"
+        if retirement_enabled():
+            try:
+                retired = retire_one(data, ledger_path, ledger, live)
+            except Exception:
+                (data / "unifi-retirement.json").unlink(missing_ok=True)
+                raise
+            if retired:
+                observe_safely(invalidate, data, "retirement")
+                return retired
+        else:
+            (data / "unifi-retirement.json").unlink(missing_ok=True)
+    progress.stage = "eligibility validation"
+    owned = {entry["operation"]["domain"] for entry in ledger["owned"]}
+    owned_ips = {entry["operation"]["ipv4Address"] for entry in ledger["owned"]}
+    if automatic:
+        if not ledger["pilot_verified"]:
+            raise ApplyError(
+                "A verified manual pilot is required before automatic creates"
+            )
+        exclusions = {}
+        targets = automatic_targets(
+            live.comparison["source_zone"], exclusions=exclusions
+        )
+        eligible = [
+            row
+            for row in live.comparison["rows"]
+            if (row["hostname"], row["address"]) in targets
+            and row["hostname"] not in owned
+            and row["address"] not in owned_ips
+        ]
+        report = review(replace(live, comparison={**live.comparison, "rows": eligible}))
+        observe_safely(
+            save_create_observation, data, live, targets, ledger, report, exclusions
+        )
+        if not report["operations"]:
+            return UNIFI_NO_ELIGIBLE_CREATES
+    else:
+        report = review(live, selected)
+        if not hmac.compare_digest(report["fingerprint"], approval):
+            raise ApplyError(
+                "Live preview changed; review a fresh hostname-specific fingerprint"
+            )
+        if len(report["operations"]) != 1:
+            raise ApplyError("Approved hostname has no eligible create operation")
+
+    operation = report["operations"][0]
+    if operation["domain"] in owned or operation["ipv4Address"] in owned_ips:
+        raise ApplyError("An owned hostname or address requires manual review")
+    if len(ledger["owned"]) >= MAX_ROWS:
+        raise ApplyError("Ownership ledger is at capacity")
+    if getenv("YGGFLARE_UNIFI_API_KEY_FILE") != UNIFI_KEY_FILE:
+        raise ApplyError(
+            "UniFi creates require the existing read-only Compose secret mount"
+        )
+    observe_safely(invalidate, data, "mutation")
+    progress.stage = "fresh evidence revalidation"
+    refreshed = load_live(stage=progress.revalidation)
+    progress.stage = "fresh evidence revalidation"
+    if refreshed.inputs != live.inputs:
+        raise ApplyError(
+            "Cloudflare or UniFi policy inputs changed; regenerate the preview"
+        )
+    checked = review(refreshed, operation["domain"])
+    if checked["operations"] != [operation] or (
+        not automatic and not hmac.compare_digest(checked["fingerprint"], approval)
+    ):
+        raise ApplyError("Fresh gateway replies changed the preview")
+    policies = all_rows(refreshed.config, refreshed.key, "dns", refreshed.site)
+    if policy_fingerprint(policies) != refreshed.policies_id:
+        raise ApplyError("UniFi policies changed immediately before create")
+    if automatic and (
+        operation["domain"],
+        operation["ipv4Address"],
+    ) not in automatic_targets(refreshed.comparison["source_zone"]):
+        raise ApplyError("DNS declaration changed immediately before create")
+    live = refreshed
+    # Journal before issuing a single POST. No retry after a lost acknowledgement.
+    progress.stage = "create intent persistence"
+    ledger["pending"] = {
+        "operation": operation,
+        "policy_id": None,
+        "manual": not automatic,
+    }
+    write(ledger_path, ledger, durable=True)
+    progress.stage = "create acknowledgement"
+    identifier = create_policy(live, live.key, operation)
+    check_new_policy_id(identifier, ledger, policies)
+    progress.stage = "acknowledgement persistence"
+    ledger["pending"].update(
+        policy_id=identifier, verification_deadline=verification_deadline()
+    )
+    write(ledger_path, ledger, durable=True)
+    observe_safely(
+        record_event,
+        data,
+        ledger["pending"],
+        "acknowledged_at",
+        target=ledger["target"],
+    )
+    progress.stage = "post-create verification"
+    confirm_pending(ledger_path, ledger, live)
+    if automatic:
+        observe_safely(mark_verified, data, live.target, operation)
+    progress.stage = "notification"
+    deliver_notice(ledger_path, ledger)
+    return CREATE_SUCCESS
 
 
 def repair_desired(live, name, address):
@@ -1343,6 +1482,7 @@ def main():
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     signal.alarm(180)
+    progress = ApplyProgress()
     try:
         if args.retirement_plan:
             if args.automatic or args.repair or args.hostname or args.fingerprint:
@@ -1364,7 +1504,11 @@ def main():
             raise ApplyError("Invalid create invocation")
         print(
             run(
-                Path("/data"), args.hostname, args.fingerprint, automatic=args.automatic
+                Path("/data"),
+                args.hostname,
+                args.fingerprint,
+                automatic=args.automatic,
+                progress=progress,
             )
         )
         return 0
@@ -1372,6 +1516,8 @@ def main():
         print(str(error))
         return DNS_VERIFICATION_PENDING_EXIT
     except ApplyError as error:
+        if args.automatic:
+            print(f"UniFi apply blocked during {progress.stage}", file=sys.stderr)
         print(str(error), file=sys.stderr)
         return 2
     except (
@@ -1383,8 +1529,10 @@ def main():
         http.client.HTTPException,
         CloudflareError,
     ):
+        stage = f" during {progress.stage}" if args.automatic else ""
         print(
-            "UniFi apply stopped; inspect the private ownership journal before retrying.",
+            f"UniFi apply stopped{stage}; "
+            "inspect the private ownership journal before retrying.",
             file=sys.stderr,
         )
         return 2

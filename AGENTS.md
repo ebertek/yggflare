@@ -118,9 +118,12 @@ production acceptance are distinct. Never move a published version tag.
   unresolved pending operation blocks further creates. Never duplicate POST.
 - Automatic creation requires explicit opt-in, verified same-target manual
   pilot and exact unambiguous Compose or static-inventory declaration.
-  Limit to one create per invocation. Keep the writer cadence independent of
-  read-only collectors, with a shorter pending verification interval and
-  longer failure backoff. Owned repair requires a fresh hostname-specific
+  Default to one create per invocation; an explicit bounded batch of 1–5
+  requires fresh checks before every POST under the same writer lock. Stop
+  on pending or failure; never combine recovery or retirement with new writes.
+  The optional independent worker must preserve serialized scheduled
+  Cloudflare mutations and backups, atomic job evidence, bounded child
+  shutdown, shorter pending verification and longer failure backoff. Owned repair requires a fresh hostname-specific
   fingerprint and exact declaration; preserve the previous ownership until
   verification. Do not update unmanaged policies, automatically repair
   owned policies. Retirement requires separate opt-in and observed grace,
