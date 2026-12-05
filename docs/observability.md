@@ -131,8 +131,11 @@ Import the [Grafana dashboard](../dashboards/yggflare.json) using the existing
 Prometheus datasource and preserve its UID. The UniFi section shows collection
 health, resource counts, uplink evidence, observation age and writer outcomes.
 Pending verification and unknown completion are separate from failure.
-Check freshness and availability before interpreting counts. The dashboard
-does not install alert rules.
+The reconciliation panels show source freshness, eligible backlog,
+selected review reasons, oldest eligible and unfulfilled ages, and the
+interval since the last attempt and success. Missing observations leave
+gaps. Only continuously eligible age counts toward the backlog alert.
+The dashboard does not install alert rules.
 
 Neutral colours represent raw counts, age and duration; amber indicates
 review candidates; red indicates stale/unavailable evidence or failed
