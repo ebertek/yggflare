@@ -34,7 +34,13 @@ class CreateStatusTests(unittest.TestCase):
             "rows": [{"hostname": NAME, "status": "already_resolves"}],
             "operations": [],
         }
-        result = status.project({"rows": rows}, {PAIR, missing}, {"owned": []}, report)
+        result = status.project(
+            {"rows": rows},
+            {PAIR, missing},
+            {"owned": []},
+            report,
+            matching_owned_ids=set(),
+        )
         self.assertEqual(
             result,
             {
@@ -45,7 +51,9 @@ class CreateStatusTests(unittest.TestCase):
         )
         report["operations"] = [OPERATION]
         self.assertEqual(
-            status.project({"rows": rows}, {PAIR}, {"owned": []}, report)[PAIR],
+            status.project(
+                {"rows": rows}, {PAIR}, {"owned": []}, report, matching_owned_ids=set()
+            )[PAIR],
             "proposed_create",
         )
 
@@ -58,6 +66,7 @@ class CreateStatusTests(unittest.TestCase):
             {"owned": []},
             {"operations": []},
             excluded,
+            matching_owned_ids=set(),
         )
         self.assertEqual(result[PAIR], "source_address_mismatch")
         self.assertEqual(result[OTHER_PAIR], "declaration_shared_address")
@@ -73,19 +82,30 @@ class CreateStatusTests(unittest.TestCase):
         self.assertIsNone(row["unfulfilled_since"])
 
     def test_owned_scope_does_not_infer_verified_dns(self):
-        ledger = {"owned": [{"operation": OPERATION}]}
+        policy_id = str(UUID(int=2))
+        ledger = {"owned": [{"operation": OPERATION, "policy_id": policy_id}]}
         rows = [
             {"hostname": NAME, "address": ADDRESS, "status": "matched"},
             {"hostname": OTHER, "address": ADDRESS, "status": "candidate"},
         ]
         result = status.project(
-            {"rows": rows}, {PAIR, (OTHER, ADDRESS)}, ledger, {"operations": []}
+            {"rows": rows},
+            {PAIR, (OTHER, ADDRESS)},
+            ledger,
+            {"operations": []},
+            matching_owned_ids={policy_id},
         )
         self.assertEqual(result[PAIR], "owned_matching_policy")
         self.assertEqual(result[(OTHER, ADDRESS)], "owned_address_conflict")
         rows[0]["status"] = "local_conflict"
         self.assertEqual(
-            status.project({"rows": rows}, {PAIR}, ledger, {"operations": []})[PAIR],
+            status.project(
+                {"rows": rows},
+                {PAIR},
+                ledger,
+                {"operations": []},
+                matching_owned_ids={policy_id},
+            )[PAIR],
             "owned_review",
         )
 

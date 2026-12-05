@@ -18,6 +18,7 @@ import unifi_apply as apply
 import web
 from job_status import DNS_VERIFICATION_PENDING, JobPending, read_jobs, track
 from mcp_server import InventoryTools
+from unifi_create_status import private_report
 from unifi_reconcile_plan import TTL_SECONDS, LiveInputs
 
 NAME = "pilot.example.invalid"
@@ -101,6 +102,26 @@ class UniFiApplyTests(unittest.TestCase):
         self.assertEqual(ledger["owned"][0]["policy_id"], POLICY)
         self.assertNotIn(LIVE.key, self.path.read_text())
         self.post.assert_called_once()
+
+    def test_create_observations_require_the_exact_owned_policy(self):
+        ledger = {"owned": [{"operation": OPERATION, "policy_id": POLICY}]}
+        comparison = {
+            "rows": [{"hostname": NAME, "address": ADDRESS, "status": "matched"}]
+        }
+        pair = (NAME, ADDRESS)
+        for policy, expected in (
+            (RESPONSE, "owned_matching_policy"),
+            ({**RESPONSE, "id": str(UUID(int=3))}, "owned_review"),
+            ({**RESPONSE, "ttlSeconds": TTL_SECONDS + 1}, "owned_review"),
+        ):
+            with self.subTest(expected=expected, policy=policy):
+                live = replace(LIVE, comparison=comparison, policies=(policy,))
+                apply.save_create_observation(
+                    self.data, live, {pair}, ledger, {"operations": []}, {}
+                )
+                self.assertEqual(
+                    private_report(self.data)["rows"][0]["status"], expected
+                )
 
     def test_lost_create_acknowledgement_blocks_retries(self):
         self.post.side_effect = TimeoutError
