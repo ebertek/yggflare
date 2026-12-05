@@ -419,7 +419,9 @@ After a verified manual pilot, enable:
 ```yaml
 YGGFLARE_UNIFI_APPLY_INTERVAL_SECONDS: "60"
 YGGFLARE_UNIFI_AUTO_APPLY: "true"
+YGGFLARE_UNIFI_CREATE_BATCH_SIZE: "1"
 YGGFLARE_UNIFI_DISCORD_NOTIFY: "true"
+YGGFLARE_UNIFI_INDEPENDENT_WORKER: "false"
 ```
 
 Automatic scope is the intersection of Cloudflare A records and exact
@@ -430,8 +432,13 @@ DNS names, conflicting static addresses and invalid address declarations
 still block eligibility. The declarations are rechecked before creation.
 Manual approval remains available.
 
-The `unifi_apply` job creates at most one policy per invocation. Its independent
-interval defaults to 60 seconds (30–3600 configurable). Pending verification
+The `unifi_apply` job creates at most one policy per invocation by default.
+Set `YGGFLARE_UNIFI_CREATE_BATCH_SIZE` to 1–5 to change this bound; each POST
+requires fresh declarations, gateway DNS, Cloudflare and policy evidence under
+the same writer lock. Stop the batch at any pending verification, error or
+no-op. A recovery or retirement never starts a create batch. Manual apply is
+still limited to one approved hostname. The interval defaults to 60 seconds
+(30–3600 configurable). Pending verification
 uses a 30-second retry interval. Consecutive successful cycles with no work
 and no diagnostics log the first result and repeat it at most every 15 minutes.
 Job status still records every run. Pending verification, warnings and failures
@@ -443,6 +450,47 @@ Discord notifications are optional and sent only after policy and A/PTR
 verification. Attempts are journaled; unconfirmed deliveries are not
 retried. Disable automatic creation to stop the writer or before rolling
 back to an image that does not support the current journal.
+
+### Diagnose automatic eligibility and latency
+
+```sh
+docker exec yggflare yggflare unifi create-status --json
+docker exec yggflare yggflare unifi create-status HOSTNAME --json
+```
+
+This private local command reads bounded saved evidence; it does not query
+the gateway or apply changes. Keep its hostname/address output private.
+The automatic planner reports exact declaration exclusions, missing source
+records, ownership conflicts, matching policy configuration, already-resolving
+A/PTR of unknown origin, and forward/reverse review or proposed create.
+A matching configured policy is not proof of current DNS resolution.
+
+First-seen and continuously eligible timestamps begin with the first
+observed evidence, not the declaration's actual creation time. Failed,
+pending, stale or incomplete observations break continuity. A verified
+create removes only that candidate from the last observed backlog without
+refreshing unrelated evidence. The latest eight transitions per current
+identity and bounded per-policy acknowledgement, verification and webhook
+submission milestones are persisted privately in `/data`. Older policies or
+interrupted observations may lack timestamps. A webhook acceptance is not
+proof of recipient receipt. Matching dynamic DNS, including DHCP-derived
+answers, can suppress an automatic create; offline status and DHCP expiry
+are not directly inferred.
+
+Prometheus exposes only fixed aggregate
+`yggflare_unifi_create_*_count` metrics, complete/fresh status, observation
+timestamp, oldest continuously eligible/unfulfilled timestamps and scheduler
+intent/age threshold. Stale or unavailable observations omit backlog counts
+rather than inventing zero. Use the oldest eligible timestamp (not the
+unfulfilled timestamp) for backlog alerting.
+
+`YGGFLARE_UNIFI_INDEPENDENT_WORKER=true` optionally runs the automatic
+writer independently of scans and read-only collectors. It still shares a
+gate with scheduled Cloudflare mutations and backup creation, preserves
+the existing shared writer lock for manual commands, and terminates the
+active child process group at shutdown. Both independent scheduling and
+larger batches are opt-in; validate the default deployment before enabling
+either. Do not run multiple controllers against the same state.
 
 ## Repair owned UniFi DNS policies
 
