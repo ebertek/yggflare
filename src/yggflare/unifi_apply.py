@@ -31,7 +31,13 @@ from unifi_api import (
     response_json,
     row_id,
 )
-from unifi_create_status import invalidate, mark_verified, observe, project, record_event
+from unifi_create_status import (
+    invalidate,
+    mark_verified,
+    observe,
+    project,
+    record_event,
+)
 from unifi_dns import ipv4, is_rfc1918, plan
 from unifi_dns_verify import query
 from unifi_reconcile_plan import (
@@ -713,9 +719,7 @@ def run_locked(data, selected, approval, automatic, progress, *, first):
             and row["hostname"] not in owned
             and row["address"] not in owned_ips
         ]
-        report = review(
-            replace(live, comparison={**live.comparison, "rows": eligible})
-        )
+        report = review(replace(live, comparison={**live.comparison, "rows": eligible}))
         observe_safely(save_create_observation, data, live, targets, ledger, report)
         if not report["operations"]:
             return UNIFI_NO_ELIGIBLE_CREATES

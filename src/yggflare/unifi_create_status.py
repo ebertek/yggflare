@@ -233,7 +233,8 @@ def mark_verified(data, target, operation, *, now=None):
     ):
         return
     matches = [
-        row for row in document["rows"]
+        row
+        for row in document["rows"]
         if row["hostname"] == operation["domain"]
         and row["address"] == operation["ipv4Address"]
         and row["status"] == "proposed_create"
