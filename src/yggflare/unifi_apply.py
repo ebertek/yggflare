@@ -377,7 +377,8 @@ def deliver_notice(path, ledger):
         write(path, ledger, durable=True)
         if not entry.get("notice_kind"):
             observe_safely(
-                record_event, path.parent, entry, f"notice_{entry['notice']}_at"
+                record_event, path.parent, entry, f"notice_{entry['notice']}_at",
+                target=ledger["target"],
             )
         if not accepted:
             print("UniFi DNS Discord notification was not confirmed.", file=sys.stderr)
@@ -535,7 +536,9 @@ def confirm_pending(path, ledger, live):
     ledger["pending"] = None
     write(path, ledger, durable=True)
     if repair is None:
-        observe_safely(record_event, path.parent, entry, "verified_at")
+        observe_safely(
+            record_event, path.parent, entry, "verified_at", target=ledger["target"]
+        )
 
 
 def declared_targets(services, static_hosts, zone, docker_network):
@@ -741,6 +744,7 @@ def run_locked(data, selected, approval, automatic, progress, *, first):
         raise ApplyError(
             "UniFi creates require the existing read-only Compose secret mount"
         )
+    observe_safely(invalidate, data, "mutation")
     progress.stage = "fresh evidence revalidation"
     refreshed = load_live()
     if refreshed.inputs != live.inputs:
@@ -762,7 +766,6 @@ def run_locked(data, selected, approval, automatic, progress, *, first):
         raise ApplyError("DNS declaration changed immediately before create")
     live = refreshed
     # Journal before issuing a single POST. No retry after a lost acknowledgement.
-    observe_safely(invalidate, data, "mutation")
     progress.stage = "create intent persistence"
     ledger["pending"] = {
         "operation": operation,
@@ -778,7 +781,9 @@ def run_locked(data, selected, approval, automatic, progress, *, first):
         policy_id=identifier, verification_deadline=verification_deadline()
     )
     write(ledger_path, ledger, durable=True)
-    observe_safely(record_event, data, ledger["pending"], "acknowledged_at")
+    observe_safely(
+        record_event, data, ledger["pending"], "acknowledged_at", target=ledger["target"]
+    )
     progress.stage = "post-create verification"
     confirm_pending(ledger_path, ledger, live)
     if automatic:
