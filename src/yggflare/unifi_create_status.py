@@ -219,7 +219,13 @@ def aggregate(data, now=None):
         result[key] = min(timestamps) if timestamps else None
     return result
 
-EVENTS = ("acknowledged_at", "verified_at", "notice_accepted_at", "notice_unconfirmed_at")
+
+EVENTS = (
+    "acknowledged_at",
+    "verified_at",
+    "notice_accepted_at",
+    "notice_unconfirmed_at",
+)
 
 
 def lifecycle(data, now=None):
@@ -238,9 +244,7 @@ def lifecycle(data, now=None):
             or hostname(item["hostname"]) != item["hostname"]
             or ipv4(item.get("address")) is None
             or any(
-                not valid_time(item[event], now)
-                for event in EVENTS
-                if event in item
+                not valid_time(item[event], now) for event in EVENTS if event in item
             )
         ):
             return {}
@@ -271,6 +275,4 @@ def record_event(data, entry, event, *, now=None):
         )
         for key in oldest[: len(items) - MAX_ROWS]:
             del items[key]
-    write(
-        data / LIFECYCLE_FILE, {"version": 1, "policies": items}, durable=True
-    )
+    write(data / LIFECYCLE_FILE, {"version": 1, "policies": items}, durable=True)
