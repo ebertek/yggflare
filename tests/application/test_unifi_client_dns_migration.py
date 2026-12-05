@@ -22,7 +22,7 @@ from unifi_client_dns_migration import (
     verified_pilots,
     verify_rollback,
 )
-from unifi_client_dns_pilot import settings_digest
+from unifi_client_dns_pilot import ClientPutRejected, PilotError, settings_digest
 from unifi_reconcile_plan import fingerprint, policy_fingerprint
 
 NAME = "device.example.net"
@@ -654,9 +654,19 @@ class MigrationTests(unittest.TestCase):
 
     def test_unknown_outcome_blocks_replay(self):
         before = self.context()
-        with tempfile.TemporaryDirectory() as temp:
-            data = Path(temp)
+        cases = (
+            (OSError("private transport details"), "client_put_transport", None),
+            (
+                PilotError("private acknowledgement details"),
+                "client_put_acknowledgement",
+                None,
+            ),
+            (ClientPutRejected(403), "gateway_http_status", 403),
+        )
+        for error, failure_stage, status in cases:
             with (
+                self.subTest(failure_stage=failure_stage),
+                tempfile.TemporaryDirectory() as temp,
                 patch("unifi_client_dns_migration.load_context", return_value=before),
                 patch(
                     "unifi_client_dns_migration.getenv",
@@ -667,14 +677,21 @@ class MigrationTests(unittest.TestCase):
                     return_value=self.configurations,
                 ),
                 patch(
-                    "unifi_client_dns_migration.put_same_value",
-                    side_effect=OSError("unknown"),
+                    "unifi_client_dns_migration.put_same_value", side_effect=error
                 ) as put,
             ):
+                data = Path(temp)
                 approval = enable_preview(data, NAME)[1]["fingerprint"]
-                with self.assertRaises(OSError):
+                with self.assertRaisesRegex(MigrationError, failure_stage) as raised:
                     run_enable(data, NAME, approval)
-                self.assertEqual(read(data / MIGRATION_ENABLE_STATE)["stage"], "intent")
+                self.assertNotIn("private", str(raised.exception))
+                journal = read(data / MIGRATION_ENABLE_STATE)
+                self.assertEqual(journal["stage"], "intent")
+                self.assertEqual(journal["status"], "pending")
+                self.assertNotIn("acknowledgement", journal)
+                self.assertEqual(journal["failure_stage"], failure_stage)
+                self.assertEqual(journal.get("gateway_http_status"), status)
+                self.assertNotIn("private", str(journal))
                 with self.assertRaisesRegex(MigrationError, "acknowledged journal"):
                     recover_enablement(data, NAME)
                 with self.assertRaises(MigrationError):

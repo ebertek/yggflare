@@ -230,6 +230,12 @@ same client, declaration, pilot, policy and ownership evidence bound at apply
 time. It only updates the local journal on success. A changed input, an
 intent-only journal, or an older acknowledgement lacking the recovery
 binding requires operator review. Preserve the journal and existing policy.
+An unverified PUT preserves its intent and records a fixed failure stage for a
+transport failure, gateway HTTP status or unusable acknowledgement. Inspect the
+private journal and repeat the read-only migration preflight to compare the
+original client settings and retained policy. An unchanged readback does not
+authorize retrying a one-shot PUT.
+
 A verified `enabled_policy_retained` stage keeps both DNS backends active.
 Review rollback evidence and policy dependencies while the policy is present:
 

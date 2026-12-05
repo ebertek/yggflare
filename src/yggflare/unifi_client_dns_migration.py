@@ -27,7 +27,7 @@ from unifi_client_dns import declared_mac, review
 from unifi_client_dns_pilot import (
     ENABLE_STATE,
     STATE,
-    PilotError,
+    ClientPutRejected,
     put_same_value,
     settings_digest,
 )
@@ -615,9 +615,18 @@ def run_enable(data, selected, approval=None):
         write(path, state, durable=True)
         try:
             state["acknowledgement"] = put_same_value(live, report, identifier)
-        except PilotError as error:
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            if isinstance(error, ClientPutRejected):
+                failure_stage = "gateway_http_status"
+                state["gateway_http_status"] = error.status
+            elif isinstance(error, (OSError, http.client.HTTPException)):
+                failure_stage = "client_put_transport"
+            else:
+                failure_stage = "client_put_acknowledgement"
+            state["failure_stage"] = failure_stage
+            write(path, state, durable=True)
             raise MigrationError(
-                "Client PUT not verified; inspect migration enablement journal"
+                f"Client PUT not verified at {failure_stage}; inspect migration journal"
             ) from error
         state["stage"] = "acknowledged"
         write(path, state, durable=True)

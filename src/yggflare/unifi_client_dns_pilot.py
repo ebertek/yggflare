@@ -58,6 +58,14 @@ class PilotError(ValueError):
     """Fixed diagnostic safe for operator output."""
 
 
+class ClientPutRejected(PilotError):
+    """The gateway returned a valid non-success HTTP status."""
+
+    def __init__(self, status):
+        super().__init__(f"UniFi client PUT returned HTTP {status}")
+        self.status = status
+
+
 def settings_digest(row):
     return fingerprint({field: row[field] for field in SETTINGS if field in row})
 
@@ -199,7 +207,7 @@ def put_same_value(live, report, identifier):
         if response.status != 200:
             status = response.status
             if type(status) is int and 100 <= status <= 599:
-                raise PilotError(f"UniFi client PUT returned HTTP {status}")
+                raise ClientPutRejected(status)
             raise PilotError("UniFi client PUT returned an invalid HTTP status")
         rows = client_configuration_rows(response_json(response, 200))
     finally:
