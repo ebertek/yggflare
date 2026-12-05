@@ -49,6 +49,25 @@ class CreateStatusTests(unittest.TestCase):
             "proposed_create",
         )
 
+    def test_source_mismatch_and_excluded_declarations_are_distinct(self):
+        rows = [{"hostname": NAME, "address": OTHER_ADDRESS, "status": "candidate"}]
+        excluded = {OTHER_PAIR: "declaration_shared_address"}
+        result = status.project(
+            {"rows": rows}, {PAIR}, {"owned": []},
+            {"operations": []}, excluded,
+        )
+        self.assertEqual(result[PAIR], "source_address_mismatch")
+        self.assertEqual(result[OTHER_PAIR], "declaration_shared_address")
+        status.observe(self.data, TARGET, result, now=1000)
+        aggregate = status.aggregate(self.data, now=1000)
+        self.assertEqual(aggregate["unfulfilled_since"], 1000)
+        self.assertIsNone(aggregate["eligible_since"])
+        row = next(
+            row for row in status.saved(self.data, now=1000)["rows"]
+            if row["hostname"] == OTHER
+        )
+        self.assertIsNone(row["unfulfilled_since"])
+
     def test_owned_scope_does_not_infer_verified_dns(self):
         ledger = {"owned": [{"operation": OPERATION}]}
         rows = [
