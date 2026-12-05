@@ -620,6 +620,12 @@ class ApplyProgress:
 
     stage: str = "configuration"
 
+    def mark(self, stage):
+        self.stage = stage
+
+    def revalidation(self, stage):
+        self.stage = f"revalidation: {stage}"
+
 
 CREATE_SUCCESS = "Created and verified one UniFi DNS policy"
 
@@ -674,7 +680,7 @@ def run_locked(data, selected, approval, automatic, progress, *, first):
     """Complete one operation using newly collected evidence under the writer lock."""
     progress.stage = "live evidence read"
     try:
-        live = load_live()
+        live = load_live(stage=progress.mark)
     except Exception:
         if automatic:
             (data / "unifi-retirement.json").unlink(missing_ok=True)
@@ -763,7 +769,8 @@ def run_locked(data, selected, approval, automatic, progress, *, first):
         )
     observe_safely(invalidate, data, "mutation")
     progress.stage = "fresh evidence revalidation"
-    refreshed = load_live()
+    refreshed = load_live(stage=progress.revalidation)
+    progress.stage = "fresh evidence revalidation"
     if refreshed.inputs != live.inputs:
         raise ApplyError(
             "Cloudflare or UniFi policy inputs changed; regenerate the preview"
