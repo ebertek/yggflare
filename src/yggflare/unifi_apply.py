@@ -31,6 +31,7 @@ from unifi_api import (
     response_json,
     row_id,
 )
+from unifi_create_status import invalidate, observe, project, record_event
 from unifi_dns import ipv4, is_rfc1918, plan
 from unifi_dns_verify import query
 from unifi_reconcile_plan import (
@@ -339,6 +340,14 @@ def discord_notice(operation, kind="create"):
         conn.close()
 
 
+def observe_safely(action, *args, **kwargs):
+    """Observation must never authorize, retry or prevent a guarded write."""
+    try:
+        action(*args, **kwargs)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        print("UniFi create observation unavailable", file=sys.stderr)
+
+
 def deliver_notice(path, ledger):
     if getenv("YGGFLARE_UNIFI_DISCORD_NOTIFY") != "true":
         return
@@ -360,6 +369,10 @@ def deliver_notice(path, ledger):
             accepted = False
         entry["notice"] = "accepted" if accepted else "unconfirmed"
         write(path, ledger, durable=True)
+        if not entry.get("notice_kind"):
+            observe_safely(
+                record_event, path.parent, entry, f"notice_{entry['notice']}_at"
+            )
         if not accepted:
             print("UniFi DNS Discord notification was not confirmed.", file=sys.stderr)
         break
@@ -515,6 +528,8 @@ def confirm_pending(path, ledger, live):
     ledger["pilot_verified"] |= entry["manual"]
     ledger["pending"] = None
     write(path, ledger, durable=True)
+    if repair is None:
+        observe_safely(record_event, path.parent, entry, "verified_at")
 
 
 def declared_targets(services, static_hosts, zone, docker_network):
@@ -567,6 +582,15 @@ def automatic_targets(zone):
         ) from None
 
 
+def save_create_observation(data, live, targets, ledger, report):
+    statuses = project(live.comparison, targets, ledger, report)
+    encoded = json.dumps(list(statuses.items()))
+    if any(secret in encoded for secret in (live.key, live.token) if len(secret) >= 8):
+        raise ValueError("Create observation contains a credential echo")
+    interval = int(getenv("YGGFLARE_UNIFI_APPLY_INTERVAL_SECONDS", "60"))
+    observe(data, live.target, statuses, interval=interval)
+
+
 @dataclass
 class ApplyProgress:
     """Fixed diagnostic stage; never store remote or private evidence."""
@@ -614,6 +638,8 @@ def run(data, selected="", approval="", *, automatic=False, progress=None):
                 if action == RETIRE_ACTION
                 else ("repair" if action else "create")
             )
+            if automatic:
+                observe_safely(invalidate, data)
             progress.stage = "pending verification"
             confirm_pending(ledger_path, ledger, live)
             progress.stage = "notification"
@@ -628,6 +654,7 @@ def run(data, selected="", approval="", *, automatic=False, progress=None):
                     (data / "unifi-retirement.json").unlink(missing_ok=True)
                     raise
                 if retired:
+                    observe_safely(invalidate, data)
                     return retired
             else:
                 (data / "unifi-retirement.json").unlink(missing_ok=True)
@@ -650,6 +677,7 @@ def run(data, selected="", approval="", *, automatic=False, progress=None):
             report = review(
                 replace(live, comparison={**live.comparison, "rows": eligible})
             )
+            observe_safely(save_create_observation, data, live, targets, ledger, report)
             if not report["operations"]:
                 return UNIFI_NO_ELIGIBLE_CREATES
         else:
@@ -691,6 +719,7 @@ def run(data, selected="", approval="", *, automatic=False, progress=None):
             raise ApplyError("DNS declaration changed immediately before create")
         live = refreshed
         # Journal before issuing a single POST. No retry after a lost acknowledgement.
+        observe_safely(invalidate, data)
         progress.stage = "create intent persistence"
         ledger["pending"] = {
             "operation": operation,
@@ -706,6 +735,7 @@ def run(data, selected="", approval="", *, automatic=False, progress=None):
             policy_id=identifier, verification_deadline=verification_deadline()
         )
         write(ledger_path, ledger, durable=True)
+        observe_safely(record_event, data, ledger["pending"], "acknowledged_at")
         progress.stage = "post-create verification"
         confirm_pending(ledger_path, ledger, live)
         progress.stage = "notification"
@@ -1397,10 +1427,13 @@ def main():
         )
         return 0
     except DNSVerificationPending as error:
+        if args.automatic:
+            observe_safely(invalidate, Path("/data"))
         print(str(error))
         return DNS_VERIFICATION_PENDING_EXIT
     except ApplyError as error:
         if args.automatic:
+            observe_safely(invalidate, Path("/data"))
             print(f"UniFi apply blocked during {progress.stage}", file=sys.stderr)
         print(str(error), file=sys.stderr)
         return 2
@@ -1413,8 +1446,11 @@ def main():
         http.client.HTTPException,
         CloudflareError,
     ):
+        if args.automatic:
+            observe_safely(invalidate, Path("/data"))
+        stage = f" during {progress.stage}" if args.automatic else ""
         print(
-            f"UniFi apply stopped during {progress.stage}; "
+            f"UniFi apply stopped{stage}; "
             "inspect the private ownership journal before retrying.",
             file=sys.stderr,
         )
