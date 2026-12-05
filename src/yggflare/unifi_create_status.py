@@ -4,12 +4,14 @@ This evidence never authorizes a write. Only fixed aggregate values leave
 the private state directory through metrics.
 """
 
+import re
 import time
 from collections import Counter
 
 from traefik_inventory import read, write
 from unifi_api import hostname, row_id
 from unifi_dns import ipv4
+from yggflare_env import getenv
 
 FILE = "unifi-create-observations.json"
 LIFECYCLE_FILE = "unifi-create-lifecycle.json"
@@ -104,7 +106,10 @@ def saved(data, now=None):
         return {}
     seen = set()
     for row in rows:
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or set(row) != {
+            "hostname", "address", "status", "first_seen", "status_since",
+            "eligible_since", "unfulfilled_since", "transitions",
+        }:
             return {}
         name, address = row.get("hostname"), row.get("address")
         if (
@@ -127,6 +132,7 @@ def saved(data, now=None):
         for transition in row["transitions"]:
             if (
                 not isinstance(transition, dict)
+                or set(transition) != {"at", "status"}
                 or transition.get("status") not in STATUSES
                 or not valid_time(transition.get("at"), observed)
             ):
@@ -332,3 +338,40 @@ def record_event(data, entry, event, *, now=None):
         for key in oldest[: len(items) - MAX_ROWS]:
             del items[key]
     write(data / LIFECYCLE_FILE, {"version": 1, "policies": items}, durable=True)
+
+def scheduler_settings():
+    """Only configured scheduler intent, not evidence that the worker is alive."""
+    enabled = getenv("YGGFLARE_UNIFI_AUTO_APPLY", "false")
+    raw = getenv("YGGFLARE_UNIFI_APPLY_INTERVAL_SECONDS", "60")
+    if enabled not in ("true", "false"):
+        return None, None
+    if not re.fullmatch(r"[0-9]{1,4}", raw) or not 30 <= int(raw) <= 3600:
+        return enabled == "true", None
+    # Covers normal retry, slow serial network scan and bounded apply runtime.
+    return enabled == "true", max(600, int(raw) + 540)
+
+
+def private_report(data, selected=""):
+    """Local operator-only evidence. Never expose raw ledger or resource IDs."""
+    if selected and hostname(selected) != selected:
+        raise ValueError("Invalid selected hostname")
+    document = saved(data)
+    summary = aggregate(data)
+    rows = [
+        row for row in document.get("rows", [])
+        if not selected or row["hostname"] == selected
+    ]
+    events = [
+        item for item in lifecycle(data).values()
+        if not selected or item["hostname"] == selected
+    ]
+    return {
+        "available": summary["available"],
+        "fresh": summary["fresh"],
+        "sampled_at": document.get("sampled_at"),
+        "reason": document.get("reason"),
+        "rows": rows,
+        "lifecycle": sorted(
+            events, key=lambda row: (row["hostname"], row["address"])
+        ),
+    }
