@@ -55,6 +55,8 @@ def main(argv=None):
             "client-dns-migration-enable-plan",
             "client-dns-migration-enable-apply",
             "client-dns-migration-enable-verify",
+            "client-dns-migration-intent-review",
+            "client-dns-migration-intent-release",
             "client-dns-migration-removal-review",
             "client-dns-migration-rollback-review",
             "client-dns-migration-rollback-verify",
@@ -328,11 +330,13 @@ def main(argv=None):
         "client-dns-migration-enable-plan",
         "client-dns-migration-enable-apply",
         "client-dns-migration-enable-verify",
+        "client-dns-migration-intent-review",
+        "client-dns-migration-intent-release",
         "client-dns-migration-removal-review",
         "client-dns-migration-rollback-review",
         "client-dns-migration-rollback-verify",
     }:
-        applying = args.operation.endswith("-apply")
+        applying = args.operation.endswith(("-apply", "-release"))
         verifying = args.operation == "client-dns-migration-enable-verify"
         if (
             not args.argument
@@ -343,11 +347,13 @@ def main(argv=None):
             or ((applying or verifying) and args.json)
         ):
             parser.error(
-                "Client DNS migration requires HOSTNAME; enable apply also requires "
+                "Client DNS migration requires HOSTNAME; enable apply and intent release require "
                 "SHA-256 FINGERPRINT"
             )
         command = [sys.executable, "/app/unifi_client_dns_migration.py"]
-        if verifying:
+        if args.operation.startswith("client-dns-migration-intent-"):
+            command.append("--reconcile-intent")
+        elif verifying:
             command.append("--verify-enable")
         elif args.operation == "client-dns-migration-removal-review":
             command.append("--review-removal")

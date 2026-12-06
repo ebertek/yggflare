@@ -187,10 +187,19 @@ def acknowledgement_kind(rows, report, identifier):
     return "full" if expected.keys() <= row.keys() else "partial"
 
 
-def put_same_value(live, report, identifier):
+def prepare_client_put(live, identifier):
+    """Resolve the fixed, verified site and client path using reads only."""
+    base = client_configuration_path(live.config, live.key, live.site)
+    return base + "/" + row_id(identifier)
+
+
+def put_same_value(live, report, identifier, *, prepared_path=None):
     """Send only the approved DNS fields, once, to the exact client."""
-    path = client_configuration_path(live.config, live.key, live.site)
-    path += "/" + row_id(identifier)
+    path = (
+        prepared_path
+        if prepared_path is not None
+        else prepare_client_put(live, identifier)
+    )
     conn = connection(live.config)
     try:
         conn.request(
