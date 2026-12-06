@@ -90,6 +90,39 @@ leave external Access in place when configured, and verify both proxy paths,
 Prometheus and MCP during rollout. To recover, restore the previous reviewed
 configuration and immutable image together with the previous scraper target.
 
+## Authenticated Prometheus scraping
+
+Set `YGGFLARE_METRICS_AUTH_ENABLED=true` to require a bearer credential
+over TLS on the dedicated metrics listener. Mount the bearer token, server
+certificate chain and private key at the following fixed paths. The files
+in the Yggflare container require mode 0400 or 0600.
+
+- `/run/secrets/metrics_bearer_token`
+- `/run/secrets/metrics_tls_cert`
+- `/run/secrets/metrics_tls_key`
+
+Keep the certificate key and token private. The server certificate must
+cover the scrape hostname or numeric address in its subject alternative
+names. Use the trusted CA or pinned self-signed certificate on Prometheus.
+Mount only the bearer token and trust file into Prometheus.
+
+```yaml
+- job_name: yggflare
+  authorization:
+    credentials_file: /run/secrets/yggflare-metrics-token
+  metrics_path: /metrics
+  scheme: https
+  static_configs:
+    - targets: ["192.0.2.10:8789"]
+  tls_config:
+    ca_file: /run/secrets/yggflare-metrics-ca
+```
+
+With this option, requests to the Web listener's metrics route receive 404.
+The metrics listener serves only `/metrics` and requires TLS 1.2 or newer.
+Confirm a successful scrape with certificate verification and verify that
+unauthenticated requests receive 401 before changing network restrictions.
+
 ### Operator views
 
 The Web UI includes **Docker services**, **Topology**, **Cloudflare audit** and

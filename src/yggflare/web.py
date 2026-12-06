@@ -7,6 +7,7 @@ import json
 import re
 import secrets
 import socket
+import ssl
 import sys
 import threading
 import traceback
@@ -20,6 +21,7 @@ from inventory_catalog import view as catalog_view
 from inventory_view import decorate, diff_view
 from job_status import health, read_jobs
 from metrics import render as render_metrics
+from metrics_auth import MetricsAuth
 from operator_views import VIEWS
 from operator_views import render as render_operator
 from presentation_text import csv_cell
@@ -619,6 +621,9 @@ class Handler(ResponseHandler):
             self.send_error(400)
             return
         uri = path.path
+        if uri == "/metrics" and getattr(self.server, "metrics_separate", False):
+            self.send_error(404)
+            return
         auth = getattr(self.server, "web_auth", None)
         session = None
         if auth:
@@ -752,6 +757,13 @@ class Handler(ResponseHandler):
 
 
 class MetricsHandler(ResponseHandler):
+    def handle(self):
+        try:
+            super().handle()
+        except (ssl.SSLError, ConnectionError):
+            # A failed handshake or disconnected scraper has no application response.
+            return
+
     def do_GET(self):
         self.respond()
 
@@ -761,6 +773,16 @@ class MetricsHandler(ResponseHandler):
     def respond(self, send_body=True):
         if self.path != "/metrics":
             self.send_error(404)
+            return
+        auth = getattr(self.server, "metrics_auth", None)
+        if auth is not None and not auth.authorized(self.headers):
+            self.send_content(
+                401,
+                b"",
+                "text/plain",
+                send_body,
+                headers=(("WWW-Authenticate", "Bearer"),),
+            )
             return
         try:
             content = render_metrics(CONFIG, DATA)
@@ -789,12 +811,24 @@ def serve():
     metrics_enabled = getenv("YGGFLARE_METRICS_ENABLED", "false")
     if metrics_enabled not in ("true", "false"):
         raise ValueError("YGGFLARE_METRICS_ENABLED must be true or false")
+    metrics_auth = MetricsAuth.from_env(metrics_enabled=metrics_enabled == "true")
+    separate = metrics_enabled == "true" and (
+        auth is not None or metrics_auth is not None
+    )
     with listener("YGGFLARE_WEB_BIND", "YGGFLARE_WEB_PORT", "8787", Handler) as server:
         server.web_auth = auth
-        if auth and metrics_enabled == "true":
+        server.metrics_separate = separate
+        if separate:
             with listener(
                 "YGGFLARE_METRICS_BIND", "YGGFLARE_METRICS_PORT", "8789", MetricsHandler
             ) as metrics:
+                metrics.metrics_auth = metrics_auth
+                if metrics_auth:
+                    # Defer the TLS handshake to the request thread, where it is bounded
+                    # by the connection timeout.
+                    metrics.socket = metrics_auth.context.wrap_socket(
+                        metrics.socket, server_side=True, do_handshake_on_connect=False
+                    )
                 thread = threading.Thread(target=metrics.serve_forever, daemon=True)
                 thread.start()
                 try:
