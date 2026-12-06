@@ -17,8 +17,9 @@ The read-only UI is available at `http://127.0.0.1:8787/` on the Docker host.
 hostnames are rejected. Keep loopback as the default.
 
 An interface-specific bind reduces accidental exposure on other host addresses,
-but **is not authentication or a substitute for firewall rules**. Confirm proxy
-and Prometheus reachability before changing a production listener.
+but does not authenticate peers. Restrict its reachability with firewall rules
+or require mutual TLS from the reverse proxy. Confirm proxy and Prometheus
+reachability before changing a production listener.
 
 The interface includes:
 
@@ -90,6 +91,61 @@ leave external Access in place when configured, and verify both proxy paths,
 Prometheus and MCP during rollout. To recover, restore the previous reviewed
 configuration and immutable image together with the previous scraper target.
 
+## Mutual TLS for the Web origin
+
+Set `YGGFLARE_WEB_ORIGIN_MTLS_ENABLED=true` to require a verified client
+certificate on the Web listener before it accepts an HTTP request. This
+setting also requires native browser authentication.
+
+Mount the server certificate chain, server key and dedicated trust bundle
+for the proxy client certificate at these fixed paths with mode 0400 or 0600:
+
+- `/run/secrets/web_origin_tls_cert`
+- `/run/secrets/web_origin_tls_key`
+- `/run/secrets/web_origin_client_ca`
+
+Configure the proxy to connect over HTTPS, verify the origin's certificate
+and host identity, and present its own client certificate and key. Scope
+the trust bundle to the intended proxy. Keep Cloudflare Access and normal
+browser sign-in on the client-facing route. The metrics listener has its
+own credentials and transport. Verify direct connections without a client
+certificate fail and the proxy still serves browser sign-in before removing
+an existing origin firewall rule. Rotate the origin and proxy credentials
+through the reviewed deployment procedure before they expire.
+
+## Authenticated Prometheus scraping
+
+Set `YGGFLARE_METRICS_AUTH_ENABLED=true` to require a bearer credential
+over TLS on the dedicated metrics listener. Mount the bearer token, server
+certificate chain and private key at the following fixed paths. The files
+in the Yggflare container require mode 0400 or 0600.
+
+- `/run/secrets/metrics_bearer_token`
+- `/run/secrets/metrics_tls_cert`
+- `/run/secrets/metrics_tls_key`
+
+Keep the certificate key and token private. The server certificate must
+cover the scrape hostname or numeric address in its subject alternative
+names. Use the trusted CA or pinned self-signed certificate on Prometheus.
+Mount only the bearer token and trust file into Prometheus.
+
+```yaml
+- job_name: yggflare
+  authorization:
+    credentials_file: /run/secrets/yggflare-metrics-token
+  metrics_path: /metrics
+  scheme: https
+  static_configs:
+    - targets: ["192.0.2.10:8789"]
+  tls_config:
+    ca_file: /run/secrets/yggflare-metrics-ca
+```
+
+With this option, requests to the Web listener's metrics route receive 404.
+The metrics listener serves only `/metrics` and requires TLS 1.2 or newer.
+Confirm a successful scrape with certificate verification and verify that
+unauthenticated requests receive 401 before changing network restrictions.
+
 ### Operator views
 
 The Web UI includes **Docker services**, **Topology**, **Cloudflare audit** and
@@ -122,7 +178,7 @@ List views return at most 50 records; use `--offset` with the returned
 `next_offset`. These commands read evidence only; the existing
 `cloudflare audit`, `network run`, and explicit backup verification commands
 retain their separate behavior. Protect direct Web UI access with network
-firewall restrictions as well as reverse-proxy authentication.
+firewall restrictions or mutual TLS for the reverse-proxy connection.
 
 ## Finding lifecycle and evidence quality
 
