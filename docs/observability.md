@@ -17,8 +17,9 @@ The read-only UI is available at `http://127.0.0.1:8787/` on the Docker host.
 hostnames are rejected. Keep loopback as the default.
 
 An interface-specific bind reduces accidental exposure on other host addresses,
-but **is not authentication or a substitute for firewall rules**. Confirm proxy
-and Prometheus reachability before changing a production listener.
+but does not authenticate peers. Restrict its reachability with firewall rules
+or require mutual TLS from the reverse proxy. Confirm proxy and Prometheus
+reachability before changing a production listener.
 
 The interface includes:
 
@@ -90,6 +91,28 @@ leave external Access in place when configured, and verify both proxy paths,
 Prometheus and MCP during rollout. To recover, restore the previous reviewed
 configuration and immutable image together with the previous scraper target.
 
+## Mutual TLS for the Web origin
+
+Set `YGGFLARE_WEB_ORIGIN_MTLS_ENABLED=true` to require a verified client
+certificate on the Web listener before it accepts an HTTP request. This
+setting also requires native browser authentication.
+
+Mount the server certificate chain, server key and dedicated trust bundle
+for the proxy client certificate at these fixed paths with mode 0400 or 0600:
+
+- `/run/secrets/web_origin_tls_cert`
+- `/run/secrets/web_origin_tls_key`
+- `/run/secrets/web_origin_client_ca`
+
+Configure the proxy to connect over HTTPS, verify the origin's certificate
+and host identity, and present its own client certificate and key. Scope
+the trust bundle to the intended proxy. Keep Cloudflare Access and normal
+browser sign-in on the client-facing route. The metrics listener has its
+own credentials and transport. Verify direct connections without a client
+certificate fail and the proxy still serves browser sign-in before removing
+an existing origin firewall rule. Rotate the origin and proxy credentials
+through the reviewed deployment procedure before they expire.
+
 ## Authenticated Prometheus scraping
 
 Set `YGGFLARE_METRICS_AUTH_ENABLED=true` to require a bearer credential
@@ -155,7 +178,7 @@ List views return at most 50 records; use `--offset` with the returned
 `next_offset`. These commands read evidence only; the existing
 `cloudflare audit`, `network run`, and explicit backup verification commands
 retain their separate behavior. Protect direct Web UI access with network
-firewall restrictions as well as reverse-proxy authentication.
+firewall restrictions or mutual TLS for the reverse-proxy connection.
 
 ## Finding lifecycle and evidence quality
 

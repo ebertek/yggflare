@@ -6,6 +6,7 @@ import ssl
 from dataclasses import dataclass
 from pathlib import Path
 
+from listener_tls import server_context
 from private_files import private_read
 from yggflare_env import getenv
 
@@ -35,12 +36,8 @@ class MetricsAuth:
             raise ValueError("Invalid private metrics bearer token file") from None
         if not TOKEN.fullmatch(token):
             raise ValueError("Invalid private metrics bearer token file")
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
         try:
-            private_read(CERT_FILE, 16384)
-            private_read(KEY_FILE, 16384)
-            context.load_cert_chain(CERT_FILE, KEY_FILE, password=lambda: b"")
+            context = server_context(CERT_FILE, KEY_FILE)
         except (OSError, ValueError):
             raise ValueError("Invalid metrics TLS certificate or private key") from None
         return cls(token, context)

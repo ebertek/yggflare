@@ -36,6 +36,7 @@ from web_auth import (
     cookie_header,
     cookie_value,
     local_target,
+    origin_tls,
 )
 from web_views import cloudflare_view, discovery_view, drift_view, ports_view
 from yggflare_env import getenv
@@ -475,6 +476,13 @@ def render(tab, data, params=None, service_loader=None, *, csrf=None):
 
 
 class ResponseHandler(BaseHTTPRequestHandler):
+    def handle(self):
+        try:
+            super().handle()
+        except (ssl.SSLError, ConnectionError):
+            # A failed handshake or disconnected client has no application response.
+            return
+
     def setup(self):
         super().setup()
         self.connection.settimeout(10)
@@ -757,13 +765,6 @@ class Handler(ResponseHandler):
 
 
 class MetricsHandler(ResponseHandler):
-    def handle(self):
-        try:
-            super().handle()
-        except (ssl.SSLError, ConnectionError):
-            # A failed handshake or disconnected scraper has no application response.
-            return
-
     def do_GET(self):
         self.respond()
 
@@ -805,9 +806,18 @@ def listener(bind_setting, port_setting, port_default, handler):
     return server_type((str(address), port), handler)
 
 
+def enable_tls(server, context):
+    if context is not None:
+        # Keep peer handshakes in request threads under the connection timeout.
+        server.socket = context.wrap_socket(
+            server.socket, server_side=True, do_handshake_on_connect=False
+        )
+
+
 def serve():
     """Validate authentication and both listeners before serving requests."""
     auth = WebAuth.from_env()
+    web_tls = origin_tls(web_auth_enabled=auth is not None)
     metrics_enabled = getenv("YGGFLARE_METRICS_ENABLED", "false")
     if metrics_enabled not in ("true", "false"):
         raise ValueError("YGGFLARE_METRICS_ENABLED must be true or false")
@@ -816,6 +826,7 @@ def serve():
         auth is not None or metrics_auth is not None
     )
     with listener("YGGFLARE_WEB_BIND", "YGGFLARE_WEB_PORT", "8787", Handler) as server:
+        enable_tls(server, web_tls)
         server.web_auth = auth
         server.metrics_separate = separate
         if separate:
@@ -823,12 +834,7 @@ def serve():
                 "YGGFLARE_METRICS_BIND", "YGGFLARE_METRICS_PORT", "8789", MetricsHandler
             ) as metrics:
                 metrics.metrics_auth = metrics_auth
-                if metrics_auth:
-                    # Defer the TLS handshake to the request thread, where it is bounded
-                    # by the connection timeout.
-                    metrics.socket = metrics_auth.context.wrap_socket(
-                        metrics.socket, server_side=True, do_handshake_on_connect=False
-                    )
+                enable_tls(metrics, metrics_auth.context if metrics_auth else None)
                 thread = threading.Thread(target=metrics.serve_forever, daemon=True)
                 thread.start()
                 try:

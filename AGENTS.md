@@ -204,8 +204,9 @@ production acceptance are distinct. Never move a published version tag.
 ## Listener and credential safety
 
 - Web UI and metrics are opt-in and read-only. Loopback by default;
-  non-loopback binds need firewall restrictions and authenticated proxy
-  access. Cloudflare Access does not prevent direct LAN bypass.
+  non-loopback Web binds need origin firewall restrictions or mutual TLS
+  for the authenticated proxy. Non-loopback metrics need network restrictions
+  or authenticated TLS. Cloudflare Access does not prevent direct LAN bypass.
 - MCP HTTP is separate, default off, authenticated with private bearer
   tokens, exact Host validation and rejected browser origins. Never add
   wildcard binds, generic shell/HTTP/scan or mutation tools.

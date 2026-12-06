@@ -13,9 +13,13 @@ from urllib.parse import unquote, urlsplit
 
 from argon2 import PasswordHasher, Type
 from argon2.exceptions import VerificationError
+from listener_tls import server_context
 from private_files import private_read
 from yggflare_env import getenv
 
+ORIGIN_CERT_FILE = Path("/run/secrets/web_origin_tls_cert")
+ORIGIN_KEY_FILE = Path("/run/secrets/web_origin_tls_key")
+ORIGIN_CLIENT_CA_FILE = Path("/run/secrets/web_origin_client_ca")
 PASSWORD_FILE = Path("/run/secrets/web_password_hash")
 SESSION_COOKIE = "__Host-yggflare-session"
 CHALLENGE_COOKIE = "__Host-yggflare-login"
@@ -37,6 +41,25 @@ HASHER = PasswordHasher(
     salt_len=16,
     type=Type.ID,
 )
+
+
+def origin_tls(*, web_auth_enabled):
+    """Require the configured proxy peer before accepting browser HTTP."""
+    enabled = getenv("YGGFLARE_WEB_ORIGIN_MTLS_ENABLED", "false")
+    if enabled not in ("true", "false"):
+        raise ValueError("YGGFLARE_WEB_ORIGIN_MTLS_ENABLED must be true or false")
+    if enabled == "false":
+        return None
+    if not web_auth_enabled:
+        raise ValueError("Web origin mutual TLS requires browser authentication")
+    try:
+        return server_context(
+            ORIGIN_CERT_FILE, ORIGIN_KEY_FILE, client_ca=ORIGIN_CLIENT_CA_FILE
+        )
+    except (OSError, ValueError):
+        raise ValueError(
+            "Invalid Web origin TLS certificate, key or client CA"
+        ) from None
 
 
 def https_origin(value):
